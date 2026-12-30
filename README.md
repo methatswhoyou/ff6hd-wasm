@@ -36,7 +36,7 @@ Build scripts automatically run `set +u; source "$HOME/.bashrc"; set -u`.
 
 ## Building & Testing
 
-### Optimized Release Build
+### Single-Threaded Release Build
 
 ```bash
 ./scripts/build_release.sh
@@ -44,9 +44,24 @@ Build scripts automatically run `set +u; source "$HOME/.bashrc"; set -u`.
 
 Compiles LakeSnes C sources and `ff6hd_player` with `-O3 -Wall -Wextra` (fails on any compiler warning), runs `wasm-opt -Os --strip-debug` with standard WABT-compatible feature flags, validates with `wasm-validate`, reports raw and `gzip -9` sizes, and verifies no ROM data is embedded.
 
-Latest release sizes:
+Latest single-threaded release sizes:
 - `web/ff6hd_player.wasm`: `5,867,633 B` pre-opt → `5,864,071 B` post-opt (`5.59 MiB` raw / `1,490,759 B`, `1.42 MiB` gzip -9)
 - `web/ff6hd_player.js`: `214,733 B` (`209.7 KiB` raw / `53,835 B`, `52.6 KiB` gzip -9)
+
+### Multithreaded Release Build (GitHub Pages / `docs/`)
+
+```bash
+./scripts/build_release_mt.sh
+```
+
+Compiles with `-O3 -pthread -sPTHREAD_POOL_SIZE=2 -sINITIAL_MEMORY=192MB -sALLOW_MEMORY_GROWTH=0` (fixed `SharedArrayBuffer`, 0 warnings), runs `wasm-opt -Os --strip-debug --enable-threads`, validates with `wasm-validate --enable-threads`, gates script loading on `window.crossOriginIsolated`, and stages `docs/` (`index.html`, `ff6hd_player_mt.js`, `ff6hd_player_mt.wasm`, `coi-serviceworker.js`, `.nojekyll`).
+
+- **Worker Thread (`EmuWorker`)**: Runs LakeSnes emulation (60 Hz paced), stereo PCM audio generation, and HD-2D scene/geometry/LUT preparation on a dedicated `std::thread` with a triple-buffered `EmuPacket` swap, keeping WebGPU rendering, DOM/UI, audio playback, and IDBFS on the main thread.
+- **GitHub Pages COOP/COEP**: `docs/coi-serviceworker.js` intercepts same-origin fetches to inject `Cross-Origin-Opener-Policy: same-origin`, `Cross-Origin-Embedder-Policy: require-corp`, and `Cross-Origin-Resource-Policy: same-origin` (reloading once on first visit to enable `SharedArrayBuffer`).
+
+Latest multithreaded release sizes:
+- `docs/ff6hd_player_mt.wasm`: `5,899,690 B` pre-opt → `5,896,092 B` post-opt (`5.62 MiB` raw / `1,505,197 B`, `1.44 MiB` gzip -9)
+- `docs/ff6hd_player_mt.js`: `257,218 B` (`251.2 KiB` raw / `61,296 B`, `59.9 KiB` gzip -9)
 
 ### Full Regression Suite (43/43 Tests)
 

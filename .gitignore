@@ -8,3 +8,5 @@ scripts/__pycache__/
 *.pyc
 web/*
 !web/shell.html
+!web/shell_mt.html
+!web/coi-serviceworker.js
