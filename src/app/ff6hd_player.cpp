@@ -874,6 +874,23 @@ void onFrame(double dt, uint64_t /*frameIndex*/) {
             fp.clip1Y = mapState.bg1ClipY;
             fp.clip2X = mapState.bg2ClipX;
             fp.clip2Y = mapState.bg2ClipY;
+            {
+                const float bri = std::clamp(static_cast<float>(mapState.brightness) / 15.0f, 0.25f, 1.0f);
+#ifdef __EMSCRIPTEN_PTHREADS__
+                const uint16_t b0 = gPlayer.activePacket->snap.cgram[0];
+#else
+                const uint16_t b0 = gPlayer.snap.cgram[0];
+#endif
+                const float br = static_cast<float>(b0 & 31u) / 31.0f;
+                const float bg = static_cast<float>((b0 >> 5u) & 31u) / 31.0f;
+                const float bb = static_cast<float>((b0 >> 10u) & 31u) / 31.0f;
+                fp.fogColor[0] = (0.04f + br * 0.14f) * bri;
+                fp.fogColor[1] = (0.05f + bg * 0.14f) * bri;
+                fp.fogColor[2] = (0.09f + bb * 0.18f) * bri;
+                fp.ambientColor[0] = 0.28f + 0.10f * bri;
+                fp.ambientColor[1] = 0.30f + 0.10f * bri;
+                fp.ambientColor[2] = 0.38f + 0.12f * bri;
+            }
             gPlayer.fieldRenderer.render(
                 dev, q, enc, gPlayer.snesGpu, fMesh, fp,
                 sceneDst, sceneFmt, kOutW, kOutH);

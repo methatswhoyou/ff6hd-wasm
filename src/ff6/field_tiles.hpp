@@ -50,17 +50,21 @@ public:
     bool loadFromDirectory(const std::string& gameDir);
 
     const TileClassification* lookupHash(uint64_t hash) const;
+    const TileClassification* lookupCliffHash(uint64_t hash) const;
     uint64_t computeFormationHash(const emu::FrameSnapshot& snap, uint8_t layer,
                                   uint8_t formId, uint32_t charBase) const;
+    uint64_t computeCliffFormationHash(const emu::FrameSnapshot& snap, uint8_t layer,
+                                       uint8_t formId, uint32_t charBase) const;
 
-    // Classifies a 16x16 formation via TSV hash lookup, falling back to WRAM 0x1E000 tile flags.
+    // Classifies a 16x16 formation via TSV hash lookup, falling back to WRAM 0x1E000 tile flags
+    // only for synthetic test snapshots (real FF6 maps default unknown/animated tiles to floor).
     TileClassification classifyFormation(const emu::FrameSnapshot& snap, uint8_t layer,
                                          uint8_t formId, uint32_t charBase) const;
 
     // Returns interpolated ground terrace elevation in world units for a given hex mapId.
     float queryTerraceElevation(uint16_t mapId, float mapX, float mapY) const;
 
-    size_t entryCount() const { return entries_.size(); }
+    size_t entryCount() const { return entries_.size() + cliffEntries_.size(); }
     size_t terraceCount() const { return terraces_.size(); }
 
     // Exposed for unit verification of role->height mapping.
@@ -68,10 +72,14 @@ public:
     static TileRole parseRoleToken(const std::string& roleToken);
 
 private:
-    bool loadTileTsv(const std::string& path, bool forceTree = false, bool forceRoof = false);
+    bool loadTileTsv(const std::string& path,
+                     std::unordered_map<uint64_t, TileClassification>& dst,
+                     bool forceTree = false,
+                     bool forceRoof = false);
     bool loadTerracesTsv(const std::string& path);
 
     std::unordered_map<uint64_t, TileClassification> entries_;
+    std::unordered_map<uint64_t, TileClassification> cliffEntries_;
     std::vector<TerraceRegion> terraces_;
 };
 

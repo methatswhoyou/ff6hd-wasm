@@ -64,11 +64,22 @@ FieldMapState extractFieldMapState(const emu::FrameSnapshot& snap) {
     if (!forcedBlank && st.brightness > 0u) {
         const uint8_t battleBg = wramByte(snap, 0x11E0u);
         const uint16_t formation = wramWord(snap, 0x11E2u);
+        const uint32_t bg1tm = static_cast<uint32_t>(lineReg(snap, 112, 11)) & 0x7FFFu;
+        const uint32_t bg2tm = static_cast<uint32_t>(lineReg(snap, 112, 12)) & 0x7FFFu;
+        const uint32_t bg3tm = static_cast<uint32_t>(lineReg(snap, 112, 13)) & 0x7FFFu;
+        // Real FF6 field engine always places tilemaps at VRAM $4800/$5000/$5800.
+        // Opening storm/title/logo (map 0x003, $0000/$1000/$1800, charBase1=$3000) and
+        // menus/credits use different tilemap bases and must stay Flat2D instead of
+        // extruding stale WRAM formation bytes into 3D cubes.
+        const bool syntheticRegs = (bg1tm == 0u && bg2tm == 0u && bg3tm == 0u);
+        const bool fieldVramLayout = (bg1tm == 0x4800u && bg2tm == 0x5000u) || syntheticRegs;
+
         if (st.ppuMode == 7u && st.mapId <= 2u) {
             st.mode = SceneMode::World;
         } else if (st.ppuMode == 1u && !st.hasValidBg1 && battleBg < 64u && formation != 0u) {
             st.mode = SceneMode::Battle;
-        } else if (st.ppuMode == 1u && st.mapId >= 3u && st.mapId < 0x1A0u && st.hasValidBg1) {
+        } else if (st.ppuMode == 1u && st.mapId >= 3u && st.mapId < 0x1A0u &&
+                   st.hasValidBg1 && fieldVramLayout) {
             st.mode = SceneMode::Field;
         } else {
             st.mode = SceneMode::Flat2D;

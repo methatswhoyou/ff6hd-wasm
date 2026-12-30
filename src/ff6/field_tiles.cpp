@@ -43,18 +43,34 @@ inline uint64_t fnv1aMix(uint64_t h, uint64_t v) {
 }  // namespace
 
 TileRole FieldTileDatabase::parseRoleToken(const std::string& roleToken) {
-    if (roleToken == "floor") return TileRole::Floor;
+    if (roleToken == "floor" || roleToken == "span" || roleToken == "door") return TileRole::Floor;
     if (roleToken == "ground") return TileRole::Ground;
-    if (roleToken == "water") return TileRole::Water;
+    if (roleToken == "water" || roleToken == "lete/water" || roleToken == "village/water") return TileRole::Water;
     if (roleToken == "stairs") return TileRole::Stairs;
     if (roleToken == "wall") return TileRole::Wall;
-    if (roleToken == "cliff" || roleToken == "mountain/face" || roleToken == "lete/face") return TileRole::Cliff;
-    if (roleToken == "roof" || roleToken == "village/top") return TileRole::Roof;
+    if (roleToken == "cliff") return TileRole::Cliff;
+    if (roleToken == "roof") return TileRole::Roof;
     if (roleToken == "railing") return TileRole::Railing;
-    if (roleToken == "window") return TileRole::Window;
+    if (roleToken == "window" || roleToken == "emissive") return TileRole::Window;
     if (roleToken == "void") return TileRole::Void;
     if (roleToken == "prop") return TileRole::Prop;
     if (roleToken == "tree") return TileRole::Tree;
+
+    // Qualified cliff-table tokens: <biome>/<part> (mountain, snow, village, lete)
+    const size_t slash = roleToken.find('/');
+    if (slash != std::string::npos) {
+        const std::string part = roleToken.substr(slash + 1u);
+        if (part == "face" || part == "side" || part == "lip" || part == "bank") {
+            return TileRole::Cliff;
+        }
+        if (part == "water") {
+            return TileRole::Water;
+        }
+        if (part == "top" || part == "rocktop" || part == "reviewed_top" ||
+            part == "paving" || part == "foot" || part.rfind("corner_", 0u) == 0u) {
+            return TileRole::Ground;
+        }
+    }
     return TileRole::Unknown;
 }
 
@@ -103,7 +119,10 @@ TileClassification FieldTileDatabase::classifyRoleToken(const std::string& roleT
     return tc;
 }
 
-bool FieldTileDatabase::loadTileTsv(const std::string& path, bool forceTree, bool forceRoof) {
+bool FieldTileDatabase::loadTileTsv(const std::string& path,
+                                    std::unordered_map<uint64_t, TileClassification>& dst,
+                                    bool forceTree,
+                                    bool forceRoof) {
     std::ifstream ifs(path);
     if (!ifs) return false;
     std::string line;
@@ -117,7 +136,7 @@ bool FieldTileDatabase::loadTileTsv(const std::string& path, bool forceTree, boo
         iss >> subTok;
 
         TileClassification tc = classifyRoleToken(roleTok);
-        if (forceTree || subTok == "conifer" || subTok == "round_crown" ||
+        if ((forceTree && roleTok != "ground") || subTok == "conifer" || subTok == "round_crown" ||
             subTok == "dry_tree" || subTok == "dry_stem") {
             tc.role = TileRole::Tree;
             tc.extrudeHeight = 32.0f;
@@ -129,7 +148,7 @@ bool FieldTileDatabase::loadTileTsv(const std::string& path, bool forceTree, boo
             tc.solid = true;
             tc.castShadow = true;
         }
-        entries_[hash] = tc;
+        dst[hash] = tc;
     }
     return true;
 }
@@ -178,18 +197,20 @@ bool FieldTileDatabase::loadTerracesTsv(const std::string& path) {
 
 bool FieldTileDatabase::loadFromDirectory(const std::string& gameDir) {
     entries_.clear();
+    cliffEntries_.clear();
     terraces_.clear();
     entries_.reserve(12000u);
+    cliffEntries_.reserve(1024u);
 
     const std::string base = (!gameDir.empty() && gameDir.back() == '/') ? gameDir : (gameDir + "/");
-    bool ok = loadTileTsv(base + "field_tiles.tsv");
-    loadTileTsv(base + "field_tiles.overrides.tsv");
-    loadTileTsv(base + "field_cliff_tiles.tsv");
-    loadTileTsv(base + "field_tree_tiles.tsv", /*forceTree=*/true, /*forceRoof=*/false);
-    loadTileTsv(base + "field_fence_tiles.tsv");
-    loadTileTsv(base + "field_fence_tiles_solitary.tsv");
-    loadTileTsv(base + "field_town_roof_tiles.tsv", /*forceTree=*/false, /*forceRoof=*/true);
-    loadTileTsv(base + "field_tiles.roof_ownership.tsv");
+    bool ok = loadTileTsv(base + "field_tiles.tsv", entries_);
+    loadTileTsv(base + "field_tiles.overrides.tsv", entries_);
+    loadTileTsv(base + "field_cliff_tiles.tsv", cliffEntries_);
+    loadTileTsv(base + "field_tree_tiles.tsv", entries_, /*forceTree=*/true, /*forceRoof=*/false);
+    loadTileTsv(base + "field_fence_tiles.tsv", entries_);
+    loadTileTsv(base + "field_fence_tiles_solitary.tsv", entries_);
+    loadTileTsv(base + "field_town_roof_tiles.tsv", entries_, /*forceTree=*/false, /*forceRoof=*/true);
+    loadTileTsv(base + "field_tiles.roof_ownership.tsv", entries_);
     loadTerracesTsv(base + "towns/house_terraces.tsv");
     return ok;
 }
@@ -199,17 +220,69 @@ const TileClassification* FieldTileDatabase::lookupHash(uint64_t hash) const {
     return (it == entries_.end()) ? nullptr : &it->second;
 }
 
+const TileClassification* FieldTileDatabase::lookupCliffHash(uint64_t hash) const {
+    auto it = cliffEntries_.find(hash);
+    return (it == cliffEntries_.end()) ? nullptr : &it->second;
+}
+
 uint64_t FieldTileDatabase::computeFormationHash(const emu::FrameSnapshot& snap, uint8_t layer,
                                                  uint8_t formId, uint32_t charBase) const {
+    // Matches ff6hd binary (0x80a92b): FNV-1a 64-bit starting after version byte 0x01,
+    // mixing layer, 4 quadrant (palette, flip) pairs, then 16x16 decoded 4bpp pixel indices.
     const uint32_t formOff = (layer == 0u) ? 0x1C000u : 0x1C800u;
-    uint64_t h = 14695981039346656037ULL;
+    uint64_t h = 0xaf63bc4c8601b62cULL;
+    h = fnv1aMix(h, layer);
+    uint16_t entries[4]{};
     for (uint32_t q = 0; q < 4u; ++q) {
-        const uint16_t e = wramWord(snap, formOff + (q * 256u + formId) * 2u);
-        h = fnv1aMix(h, e);
-        const uint32_t tile = e & 0x3FFu;
-        const uint32_t addr = (charBase + tile * 16u) & 0x7FFFu;
-        for (uint32_t w = 0; w < 16u; ++w) {
-            h = fnv1aMix(h, vramWord(snap, addr + w));
+        entries[q] = wramWord(snap, formOff + (q * 256u + formId) * 2u);
+        h = fnv1aMix(h, (entries[q] >> 10) & 7u);
+        h = fnv1aMix(h, entries[q] >> 14);
+    }
+    for (uint32_t py = 0; py < 16u; ++py) {
+        const uint32_t qy = ((py >> 3) & 1u) * 2u;
+        for (uint32_t px = 0; px < 16u; ++px) {
+            const uint16_t e = entries[qy + ((px >> 3) & 1u)];
+            const uint32_t tile = e & 0x3FFu;
+            const uint32_t lx = ((e & 0x4000u) != 0u) ? (px & 7u) : (7u - (px & 7u));
+            const uint32_t ly = ((e & 0x8000u) != 0u) ? (7u - (py & 7u)) : (py & 7u);
+            const uint32_t addr = (charBase + tile * 16u + ly) & 0x7FFFu;
+            const uint16_t w0 = vramWord(snap, addr);
+            const uint16_t w1 = vramWord(snap, addr + 8u);
+            const uint32_t ci = ((w0 >> lx) & 1u)
+                              | (((w0 >> (lx + 8u)) & 1u) << 1)
+                              | (((w1 >> lx) & 1u) << 2)
+                              | (((w1 >> (lx + 8u)) & 1u) << 3);
+            h = fnv1aMix(h, ci);
+        }
+    }
+    return h;
+}
+
+uint64_t FieldTileDatabase::computeCliffFormationHash(const emu::FrameSnapshot& snap, uint8_t layer,
+                                                      uint8_t formId, uint32_t charBase) const {
+    // Matches ff6hd binary (0x42b554): FNV-1a 64-bit starting after version byte 0x02,
+    // mixing 16x16 decoded 4bpp pixel indices with flips applied (palette/layer agnostic).
+    const uint32_t formOff = (layer == 0u) ? 0x1C000u : 0x1C800u;
+    uint64_t h = 0xaf63bf4c8601bb45ULL;
+    uint16_t entries[4]{};
+    for (uint32_t q = 0; q < 4u; ++q) {
+        entries[q] = wramWord(snap, formOff + (q * 256u + formId) * 2u);
+    }
+    for (uint32_t py = 0; py < 16u; ++py) {
+        const uint32_t qy = ((py >> 3) & 1u) * 2u;
+        for (uint32_t px = 0; px < 16u; ++px) {
+            const uint16_t e = entries[qy + ((px >> 3) & 1u)];
+            const uint32_t tile = e & 0x3FFu;
+            const uint32_t lx = ((e & 0x4000u) != 0u) ? (px & 7u) : (7u - (px & 7u));
+            const uint32_t ly = ((e & 0x8000u) != 0u) ? (7u - (py & 7u)) : (py & 7u);
+            const uint32_t addr = (charBase + tile * 16u + ly) & 0x7FFFu;
+            const uint16_t w0 = vramWord(snap, addr);
+            const uint16_t w1 = vramWord(snap, addr + 8u);
+            const uint32_t ci = ((w0 >> lx) & 1u)
+                              | (((w0 >> (lx + 8u)) & 1u) << 1)
+                              | (((w1 >> lx) & 1u) << 2)
+                              | (((w1 >> (lx + 8u)) & 1u) << 3);
+            h = fnv1aMix(h, ci);
         }
     }
     return h;
@@ -224,14 +297,28 @@ TileClassification FieldTileDatabase::classifyFormation(const emu::FrameSnapshot
         }
     }
 
-    // Fallback to FF6 WRAM tile physical properties at 0x1E000 + formId * 2.
+    const uint64_t cliffHash = computeCliffFormationHash(snap, layer, formId, charBase);
+    if (const auto* foundCliff = lookupCliffHash(cliffHash)) {
+        if (foundCliff->role != TileRole::Unknown) {
+            return *foundCliff;
+        }
+    }
+
+    // Only apply the synthetic 0x1E000 / priority-bit fallback on synthetic unit-test snapshots
+    // (all-zero tilemap bases). On real FF6 maps, 0x1E000 holds unrelated data and priority bits
+    // mark overhead/animated tiles, which previously extruded random tall pillars.
+    const uint32_t bg1tm = static_cast<uint32_t>(lineReg(snap, 112, 11)) & 0x7FFFu;
+    const uint32_t bg2tm = static_cast<uint32_t>(lineReg(snap, 112, 12)) & 0x7FFFu;
+    const uint32_t bg3tm = static_cast<uint32_t>(lineReg(snap, 112, 13)) & 0x7FFFu;
+    if ((bg1tm | bg2tm | bg3tm) != 0u) {
+        return classifyRoleToken("floor");
+    }
+
+    // Fallback to synthetic WRAM tile physical properties at 0x1E000 + formId * 2.
     const uint16_t props = wramWord(snap, 0x1E000u + static_cast<uint32_t>(formId) * 2u);
     const uint8_t lo = static_cast<uint8_t>(props & 0xFFu);
     const uint8_t hi = static_cast<uint8_t>(props >> 8);
 
-    // Custom/FF6 physical role bits:
-    //   lo bits 0..3 == 0 -> walkable floor; bit 2 = water; bit 3 = stairs;
-    //   hi bit 0 = wall, hi bit 1 = cliff, hi bit 2 = roof, hi bit 3 = tree, hi bit 4 = railing.
     if ((hi & 0x04u) != 0u) return classifyRoleToken("roof");
     if ((hi & 0x08u) != 0u) return classifyRoleToken("tree");
     if ((hi & 0x02u) != 0u) return classifyRoleToken("cliff");

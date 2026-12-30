@@ -71,12 +71,12 @@ void FieldGeometryBuilder::build(const emu::FrameSnapshot& snap,
                                  FieldMesh& out) const {
     out.clear();
 
-    constexpr int kWinW = 24;
-    constexpr int kWinH = 20;
+    constexpr int kWinW = 28;
+    constexpr int kWinH = 24;
     constexpr float kTile = 16.0f;
 
-    const int startTx = (state.scrollX1 >> 4) - 4;
-    const int startTy = (state.scrollY1 >> 4) - 3;
+    const int startTx = (state.scrollX1 >> 4) - 6;
+    const int startTy = (state.scrollY1 >> 4) - 5;
 
     // Cache classification per formId (max 256) to keep rebuilds fast at 60 Hz.
     std::vector<TileClassification> formCache(256u);
@@ -274,13 +274,16 @@ void FieldGeometryBuilder::build(const emu::FrameSnapshot& snap,
     out.focusWorld[2] = fz + fy;
 
     // Emit 3D upright OAM sprite billboards + ground contact shadow blobs.
+    // FF6 field engine configures OBSEL for 16x16 small / 32x32 large sprites (unlike default 8x8/16x16).
+    const bool realFf6Field = ((static_cast<uint32_t>(lineReg(snap, 112, 11)) & 0x7FFFu) == 0x4800u);
     for (const auto& sp : state.sprites) {
-        const float size = sp.large ? 16.0f : 8.0f;
+        const bool is16 = realFf6Field ? true : sp.large;
+        const float size = is16 ? (sp.large && realFf6Field ? 32.0f : 16.0f) : 8.0f;
         const float mx = static_cast<float>(state.scrollX1 + sp.screenX);
         const float my = static_cast<float>(state.scrollY1 + sp.screenY);
         const float gy = db.queryTerraceElevation(state.mapId, mx + size * 0.5f, my + size * 0.75f);
         const float zBase = my + size + gy;
-        const float flags = static_cast<float>((sp.hflip ? 1 : 0) | (sp.vflip ? 2 : 0) | (sp.large ? 4 : 0));
+        const float flags = static_cast<float>((sp.hflip ? 1 : 0) | (sp.vflip ? 2 : 0) | (is16 ? 4 : 0));
 
         const float u0 = sp.hflip ? 1.0f : 0.0f;
         const float u1 = sp.hflip ? 0.0f : 1.0f;

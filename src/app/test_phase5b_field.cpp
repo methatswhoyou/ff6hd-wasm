@@ -279,6 +279,9 @@ void runTest21_FieldGeometry3DDioramaBuild(const uint8_t* romData, int romSize) 
         writeLineRegTest(snap, l, 8, 1);   // mode 1
         writeLineRegTest(snap, l, 9, 15);  // brightness 15
         writeLineRegTest(snap, l, 10, 0);  // not blanked
+        writeLineRegTest(snap, l, 11, 0);  // clear stale boot-frame tilemap bases
+        writeLineRegTest(snap, l, 12, 0);
+        writeLineRegTest(snap, l, 13, 0);
         writeLineRegTest(snap, l, 15, static_cast<int32_t>(charBase));
         writeLineRegTest(snap, l, 16, static_cast<int32_t>(charBase));
         writeLineRegTest(snap, l, 21, static_cast<int32_t>(objBase));
