@@ -18,15 +18,17 @@ struct OpeningShaderSources {
 
 struct OpeningParams {
     float time = 3.8f;
-    float reveal = 0.2f;
-    float scroll = 12.0f;
+    float titleTime = -1.0f;  // When >= 0, decouples title_logo.frag card/reveal timing from cloud/bolt animation
+    float reveal = 10.5f;
+    float scroll = 512.0f;    // Positions Narshe ridge (uScroll - 536..624) along bottom horizon
     float cloudFade = 1.0f;
-    float logoFade = 1.0f;
+    float logoFade = 0.0f;    // 0 = native ff6hd peakPass (dark storm sky + sharp volumetric lightning rims)
     float pan = 0.0f;
     float boltReaction = 1.0f;
     float townFlash = 1.0f;
     float brightness = 1.0f;
     bool triggerBolts = true;
+    bool useWidescreenTitleAspect = true;
 };
 
 struct DecodedGrayPng {

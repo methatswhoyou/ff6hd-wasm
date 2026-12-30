@@ -229,17 +229,20 @@ void runTest36_OpeningAndPostRender() {
 
     render::OpeningParams op{};
     op.time = 3.8f;
-    op.reveal = 0.2f;
-    op.scroll = 14.0f;
+    op.titleTime = 13.0f;
+    op.reveal = 10.5f;
+    op.scroll = 512.0f;
+    op.logoFade = 0.0f;
     op.triggerBolts = true;
     op.boltReaction = 1.0f;
     op.townFlash = 1.0f;
+    op.useWidescreenTitleAspect = true;
     gSuite.opening.renderToHdr(dev, q, enc, op);
 
     render::PostParams pp{};
-    pp.exposure = 1.25f;
-    pp.bloomThreshold = 0.55f;
-    pp.bloomStrength = 0.45f;
+    pp.exposure = 1.15f;
+    pp.bloomThreshold = 0.65f;
+    pp.bloomStrength = 0.38f;
     pp.lutStrength = 0.65f;
     pp.useCinemaLut = true;
     pp.vignette = 0.30f;

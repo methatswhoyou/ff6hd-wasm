@@ -252,41 +252,63 @@ bool OpeningRenderer::init(const wgpu::Device& device,
                                       .sampled = true, .copySrc = false, .copyDst = true,
                                       .label = "opening_title_sdf"});
 
-    // Populate procedural storm cloud strip (dramatic billowing thunderheads for standalone showcase).
+    // Populate layered dark storm cloud strip with clear sky gaps so volumetric lightning rims
+    // and the distant Narshe ridge read with dramatic depth instead of uniform purple haze.
     std::vector<uint8_t> clouds(256u * 256u * 4u);
     for (uint32_t y = 0; y < 256u; ++y) {
         const float v = static_cast<float>(y) / 255.0f;
+        const float vClear = 1.0f - std::clamp((v - 0.68f) / 0.32f, 0.0f, 1.0f) * 0.72f;
         for (uint32_t x = 0; x < 256u; ++x) {
             const float u = static_cast<float>(x) / 255.0f;
-            const float n = fbm2d(u * 6.0f, v * 5.0f);
-            const float ridge = fbm2d(u * 12.0f + 4.3f, v * 9.0f + 2.1f);
-            const float density = std::clamp((n * 0.72f + ridge * 0.38f - 0.14f) * 1.45f, 0.25f, 0.96f);
-            const float bright = std::clamp(0.28f + 0.55f * ridge, 0.0f, 1.0f);
+            const float n = fbm2d(u * 5.0f + 0.7f, v * 4.5f + 0.3f);
+            const float ridge = fbm2d(u * 11.0f + 4.3f, v * 8.0f + 2.1f);
+            const float billow = n * 0.68f + ridge * 0.42f;
+            const float density = std::clamp((billow - 0.28f) * 1.65f * vClear, 0.08f, 0.90f);
+            const float bright = std::clamp(0.10f + 0.60f * std::pow(ridge, 1.35f), 0.0f, 1.0f);
             const size_t i = (static_cast<size_t>(y) * 256u + x) * 4u;
-            clouds[i + 0u] = static_cast<uint8_t>(std::lround((0.18f + 0.34f * bright) * 255.0f));
-            clouds[i + 1u] = static_cast<uint8_t>(std::lround((0.20f + 0.32f * bright) * 255.0f));
-            clouds[i + 2u] = static_cast<uint8_t>(std::lround((0.36f + 0.44f * bright) * 255.0f));
+            clouds[i + 0u] = static_cast<uint8_t>(std::lround((0.06f + 0.22f * bright) * 255.0f));
+            clouds[i + 1u] = static_cast<uint8_t>(std::lround((0.08f + 0.24f * bright) * 255.0f));
+            clouds[i + 2u] = static_cast<uint8_t>(std::lround((0.16f + 0.34f * bright) * 255.0f));
             clouds[i + 3u] = static_cast<uint8_t>(std::lround(density * 255.0f));
         }
     }
     cloudArtTex_.upload2D(queue, clouds.data(), 4u, 0, 0);
 
-    // Subtle distant Narshe ridge silhouette + glowing amber windows at the bottom horizon.
+    // Distant Narshe cliff citadel silhouette + warm amber hearth windows at the bottom horizon.
     std::vector<uint8_t> town(256u * 88u * 4u, 0u);
     std::vector<uint8_t> wins(256u * 88u, 0u);
     for (uint32_t x = 0; x < 256u; ++x) {
         const float xf = static_cast<float>(x) / 255.0f;
-        const float ridgeH = 26.0f + 22.0f * fbm2d(xf * 8.0f + 1.2f, 0.5f) +
-                             ((x > 98u && x < 158u) ? 14.0f : 0.0f);
-        const uint32_t topY = static_cast<uint32_t>(std::clamp(88.0f - ridgeH, 10.0f, 80.0f));
+        const float centerBell = std::exp(-std::pow((xf - 0.50f) / 0.16f, 2.0f));
+        const float sideL = std::exp(-std::pow((xf - 0.22f) / 0.11f, 2.0f));
+        const float sideR = std::exp(-std::pow((xf - 0.78f) / 0.12f, 2.0f));
+        float ridgeH = 18.0f + 16.0f * fbm2d(xf * 9.0f + 1.2f, 0.5f) +
+                       34.0f * centerBell + 18.0f * sideL + 16.0f * sideR;
+        // Stepped Narshe mine battlements & spires near center crest
+        if (x > 106u && x < 150u) {
+            if ((x >= 112u && x <= 118u) || (x >= 125u && x <= 132u) || (x >= 139u && x <= 145u)) {
+                ridgeH += 10.0f;
+            }
+        }
+        const uint32_t topY = static_cast<uint32_t>(std::clamp(88.0f - ridgeH, 8.0f, 78.0f));
         for (uint32_t y = topY; y < 88u; ++y) {
+            const float depth = static_cast<float>(y - topY) / static_cast<float>(std::max(1u, 88u - topY));
+            const float shade = 1.0f - 0.45f * depth;
             const size_t idx = static_cast<size_t>(y) * 256u + x;
-            town[idx * 4u + 0u] = 48u;
-            town[idx * 4u + 1u] = 52u;
-            town[idx * 4u + 2u] = 74u;
+            town[idx * 4u + 0u] = static_cast<uint8_t>(std::lround(72.0f * shade));
+            town[idx * 4u + 1u] = static_cast<uint8_t>(std::lround(82.0f * shade));
+            town[idx * 4u + 2u] = static_cast<uint8_t>(std::lround(112.0f * shade));
             town[idx * 4u + 3u] = 255u;
-            if (x > 90u && x < 166u && y > topY + 6u && (x % 7u == 0u) && (y % 8u == 0u)) {
-                wins[idx] = ((x + y) & 1u) ? 230u : 120u;
+
+            // Organic clustered hearth windows across Narshe cliff terraces (no diagonal modulo stripes)
+            const int wx = static_cast<int>(x) / 3;
+            const int wy = static_cast<int>(y) / 4;
+            const bool isCellOrigin = (x % 3u == 1u) && (y % 4u == 1u);
+            const bool inTown = (x > 80u && x < 176u && y > topY + 6u && y < 74u);
+            const bool inOutpost = ((x > 40u && x < 68u) || (x > 188u && x < 216u)) && (y > topY + 6u && y < 72u);
+            const float h = hash2d(wx * 17 + 3, wy * 31 + 11);
+            if (isCellOrigin && ((inTown && h > 0.78f) || (inOutpost && h > 0.86f))) {
+                wins[idx] = (h > 0.91f) ? 240u : 155u;
             }
         }
     }
@@ -474,16 +496,35 @@ void OpeningRenderer::renderToHdr(const wgpu::Device& /*device*/,
     if (!ready_) return;
 
     const float aspect = static_cast<float>(renderW_) / static_cast<float>(renderH_);
+    const float titleAspect = params.useWidescreenTitleAspect ? std::max(aspect, 1.82f) : aspect;
     const float t = params.time;
+    const float titleT = (params.titleTime >= 0.0f) ? params.titleTime : t;
 
-    // Animated lightning pulse energies across the 3 storm cloud planes (z=-120, -290, -460)
-    const float flash0 = params.triggerBolts ? (0.58f + 0.35f * std::pow(std::max(0.0f, std::sin(t * 2.1f)), 2.0f)) : 0.0f;
-    const float flash1 = params.triggerBolts ? (0.52f + 0.38f * std::pow(std::max(0.0f, std::sin(t * 1.7f + 1.3f)), 2.0f)) : 0.0f;
-    const float flash2 = params.triggerBolts ? (0.45f + 0.25f * std::max(0.0f, std::cos(t * 1.3f))) : 0.0f;
+    // Episodic lightning strike envelopes (sharp peak flashes separated by dark moody storm clouds)
+    // Tuned so t=3.8s captures an active primary strike for deterministic showcase/regression tests.
+    auto strikeEnv = [](float time, float period, float offset, float width) -> float {
+        const float phase = std::fmod(time + offset, period);
+        const float d = std::abs(phase - width);
+        if (d > width * 2.2f) return 0.0f;
+        const float mainPulse = std::exp(-std::pow(d / std::max(0.05f, width * 0.55f), 2.0f));
+        const float flicker = 0.72f + 0.28f * std::sin(time * 41.0f + offset * 7.0f);
+        return std::clamp(mainPulse * flicker, 0.0f, 1.0f);
+    };
 
-    const float boltX0 = -72.0f + 14.0f * std::sin(t * 0.41f);
-    const float boltX1 = 64.0f + 18.0f * std::cos(t * 0.37f);
-    const float boltX2 = -8.0f + 22.0f * std::sin(t * 0.29f);
+    const float flash0 = params.triggerBolts ? strikeEnv(t, 4.2f, 0.85f, 0.45f) : 0.0f;
+    const float flash1 = params.triggerBolts ? strikeEnv(t, 5.7f, 1.90f, 0.40f) : 0.0f;
+    const float flash2 = params.triggerBolts ? strikeEnv(t, 7.1f, 3.10f, 0.50f) : 0.0f;
+
+    const float boltOn0 = (params.triggerBolts && flash0 > 0.38f) ? 1.0f : 0.0f;
+    const float boltOn1 = (params.triggerBolts && flash1 > 0.38f) ? 1.0f : 0.0f;
+    const float boltOn2 = (params.triggerBolts && flash2 > 0.48f) ? 1.0f : 0.0f;
+    const float after0  = (params.triggerBolts && boltOn0 == 0.0f && flash0 > 0.14f) ? flash0 * 0.55f : 0.0f;
+    const float after1  = (params.triggerBolts && boltOn1 == 0.0f && flash1 > 0.14f) ? flash1 * 0.50f : 0.0f;
+    const float after2  = (params.triggerBolts && boltOn2 == 0.0f && flash2 > 0.16f) ? flash2 * 0.40f : 0.0f;
+
+    const float boltX0 = -98.0f + 12.0f * std::sin(std::floor((t + 0.85f) / 4.2f) * 2.13f);
+    const float boltX1 = 84.0f + 14.0f * std::cos(std::floor((t + 1.90f) / 5.7f) * 1.79f);
+    const float boltX2 = -6.0f + 22.0f * std::sin(std::floor((t + 3.10f) / 7.1f) * 2.67f);
 
     // Pass 1 UBO: opening_storm_clouds.frag.wgsl (240 B)
     {
@@ -496,15 +537,15 @@ void OpeningRenderer::renderToHdr(const wgpu::Device& /*device*/,
         putF32(u, 40, params.cloudFade);
         putF32(u, 44, params.logoFade);
         putF32(u, 48, params.pan);
-        putVec4(u, 64 + 0,  boltX0, 74.0f, -120.0f, flash0);
-        putVec4(u, 64 + 16, boltX1, 82.0f, -290.0f, flash1);
-        putVec4(u, 64 + 32, boltX2, 68.0f, -460.0f, flash2);
-        putF32(u, 112 + 0,  params.triggerBolts ? 1.0f : 0.0f);
-        putF32(u, 112 + 16, params.triggerBolts ? 1.0f : 0.0f);
-        putF32(u, 112 + 32, 0.0f);
-        putVec2(u, 160 + 0,  flash0, std::floor(t * 2.0f) + 1.0f);
-        putVec2(u, 160 + 16, flash1, std::floor(t * 2.0f) + 7.0f);
-        putVec2(u, 160 + 32, flash2, std::floor(t * 2.0f) + 13.0f);
+        putVec4(u, 64 + 0,  boltX0, 56.0f, -120.0f, flash0);
+        putVec4(u, 64 + 16, boltX1, 62.0f, -290.0f, flash1);
+        putVec4(u, 64 + 32, boltX2, 58.0f, -460.0f, flash2);
+        putF32(u, 112 + 0,  boltOn0);
+        putF32(u, 112 + 16, boltOn1);
+        putF32(u, 112 + 32, boltOn2);
+        putVec2(u, 160 + 0,  flash0, std::floor((t + 0.85f) / 4.2f) + 1.0f);
+        putVec2(u, 160 + 16, flash1, std::floor((t + 1.90f) / 5.7f) + 7.0f);
+        putVec2(u, 160 + 32, flash2, std::floor((t + 3.10f) / 7.1f) + 13.0f);
         putF32(u, 208, params.boltReaction);
         putF32(u, 212, params.townFlash);
         cloudsUbo_.upload(queue, u.data(), u.size());
@@ -533,18 +574,18 @@ void OpeningRenderer::renderToHdr(const wgpu::Device& /*device*/,
         std::array<uint8_t, 224> u{};
         putF32(u, 0, aspect);
         putF32(u, 4, params.cloudFade);
-        putVec4(u, 16 + 0,  boltX0, 74.0f, -120.0f, flash0 * 0.95f);
-        putVec4(u, 16 + 16, boltX1, 82.0f, -290.0f, flash1 * 0.85f);
-        putVec4(u, 16 + 32, boltX2, 68.0f, -460.0f, flash2 * 0.65f);
-        putF32(u, 64 + 0,  params.triggerBolts ? 1.0f : 0.0f);
-        putF32(u, 64 + 16, params.triggerBolts ? 1.0f : 0.0f);
-        putF32(u, 64 + 32, 0.0f);
-        putVec3(u, 112 + 0,  boltX0, 74.0f, 0.0f);
-        putVec3(u, 112 + 16, boltX1, 82.0f, 0.0f);
-        putVec3(u, 112 + 32, boltX2, 68.0f, params.triggerBolts ? 0.35f : 0.0f);
-        putVec2(u, 160 + 0,  flash0, std::floor(t * 2.0f) + 1.0f);
-        putVec2(u, 160 + 16, flash1, std::floor(t * 2.0f) + 7.0f);
-        putVec2(u, 160 + 32, flash2, std::floor(t * 2.0f) + 13.0f);
+        putVec4(u, 16 + 0,  boltX0, 56.0f, -120.0f, flash0 * 0.95f);
+        putVec4(u, 16 + 16, boltX1, 62.0f, -290.0f, flash1 * 0.85f);
+        putVec4(u, 16 + 32, boltX2, 58.0f, -460.0f, flash2 * 0.65f);
+        putF32(u, 64 + 0,  boltOn0);
+        putF32(u, 64 + 16, boltOn1);
+        putF32(u, 64 + 32, boltOn2);
+        putVec3(u, 112 + 0,  boltX0, 56.0f, after0);
+        putVec3(u, 112 + 16, boltX1, 62.0f, after1);
+        putVec3(u, 112 + 32, boltX2, 58.0f, after2);
+        putVec2(u, 160 + 0,  flash0, std::floor((t + 0.85f) / 4.2f) + 1.0f);
+        putVec2(u, 160 + 16, flash1, std::floor((t + 1.90f) / 5.7f) + 7.0f);
+        putVec2(u, 160 + 32, flash2, std::floor((t + 3.10f) / 7.1f) + 13.0f);
         putF32(u, 208, params.boltReaction);
         boltsUbo_.upload(queue, u.data(), u.size());
 
@@ -569,9 +610,9 @@ void OpeningRenderer::renderToHdr(const wgpu::Device& /*device*/,
     // Pass 3 UBO: opening_title_logo.frag.wgsl (48 B)
     {
         std::array<uint8_t, 48> u{};
-        putF32(u, 0, t);
+        putF32(u, 0, titleT);
         putF32(u, 4, params.reveal);
-        putF32(u, 8, aspect);
+        putF32(u, 8, titleAspect);
         putF32(u, 12, 0.5f); // uFocusDepth
         putF32(u, 16, params.brightness);
         putI32(u, 20, 0);    // uPostOverlay=0 -> output linear HDR for PostPipeline
