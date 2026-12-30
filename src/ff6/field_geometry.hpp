@@ -31,6 +31,17 @@ struct BlobVertex {
     float lx, ly;
 };
 
+struct FieldPointLight {
+    float x = 0.0f;
+    float y = 0.0f;
+    float z = 0.0f;
+    float radius = 72.0f;
+    float r = 1.0f;
+    float g = 0.68f;
+    float b = 0.28f;
+    float intensity = 1.15f;
+};
+
 struct FieldMesh {
     std::vector<FieldVertex> vertices;
     std::vector<uint32_t> indices;
@@ -38,6 +49,7 @@ struct FieldMesh {
     std::vector<uint32_t> spriteIndices;
     std::vector<BlobVertex> blobVerts;
     std::vector<uint32_t> blobIndices;
+    std::vector<FieldPointLight> lights;
 
     uint32_t floorQuads = 0;
     uint32_t extrudedQuads = 0;
@@ -51,6 +63,7 @@ struct FieldMesh {
         spriteIndices.clear();
         blobVerts.clear();
         blobIndices.clear();
+        lights.clear();
         floorQuads = 0;
         extrudedQuads = 0;
         spriteCount = 0;

@@ -252,23 +252,23 @@ bool OpeningRenderer::init(const wgpu::Device& device,
                                       .sampled = true, .copySrc = false, .copyDst = true,
                                       .label = "opening_title_sdf"});
 
-    // Populate layered dark storm cloud strip with clear sky gaps so volumetric lightning rims
-    // and the distant Narshe ridge read with dramatic depth instead of uniform purple haze.
+    // Populate layered dark storm cloud strip with clear pitch-black sky gaps matching
+    // Linux ff6hd (ref_intro_2/3/8) so lightning rims glow sharply against dark indigo banks.
     std::vector<uint8_t> clouds(256u * 256u * 4u);
     for (uint32_t y = 0; y < 256u; ++y) {
         const float v = static_cast<float>(y) / 255.0f;
-        const float vClear = 1.0f - std::clamp((v - 0.68f) / 0.32f, 0.0f, 1.0f) * 0.72f;
+        const float vClear = 1.0f - std::clamp((v - 0.68f) / 0.32f, 0.0f, 1.0f) * 0.85f;
         for (uint32_t x = 0; x < 256u; ++x) {
             const float u = static_cast<float>(x) / 255.0f;
-            const float n = fbm2d(u * 5.0f + 0.7f, v * 4.5f + 0.3f);
-            const float ridge = fbm2d(u * 11.0f + 4.3f, v * 8.0f + 2.1f);
-            const float billow = n * 0.68f + ridge * 0.42f;
-            const float density = std::clamp((billow - 0.28f) * 1.65f * vClear, 0.08f, 0.90f);
-            const float bright = std::clamp(0.10f + 0.60f * std::pow(ridge, 1.35f), 0.0f, 1.0f);
+            const float n = fbm2d(u * 4.2f + 0.7f, v * 5.2f + 0.3f);
+            const float ridge = fbm2d(u * 9.5f + 4.3f, v * 7.5f + 2.1f);
+            const float billow = n * 0.62f + ridge * 0.38f;
+            const float density = std::clamp((billow - 0.44f) * 2.35f * vClear, 0.0f, 0.92f);
+            const float bright = std::clamp(0.06f + 0.58f * std::pow(ridge, 1.6f), 0.0f, 1.0f);
             const size_t i = (static_cast<size_t>(y) * 256u + x) * 4u;
-            clouds[i + 0u] = static_cast<uint8_t>(std::lround((0.06f + 0.22f * bright) * 255.0f));
-            clouds[i + 1u] = static_cast<uint8_t>(std::lround((0.08f + 0.24f * bright) * 255.0f));
-            clouds[i + 2u] = static_cast<uint8_t>(std::lround((0.16f + 0.34f * bright) * 255.0f));
+            clouds[i + 0u] = static_cast<uint8_t>(std::lround((0.03f + 0.16f * bright) * 255.0f));
+            clouds[i + 1u] = static_cast<uint8_t>(std::lround((0.03f + 0.14f * bright) * 255.0f));
+            clouds[i + 2u] = static_cast<uint8_t>(std::lround((0.09f + 0.28f * bright) * 255.0f));
             clouds[i + 3u] = static_cast<uint8_t>(std::lround(density * 255.0f));
         }
     }

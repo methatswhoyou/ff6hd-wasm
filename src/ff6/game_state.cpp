@@ -68,13 +68,18 @@ FieldMapState extractFieldMapState(const emu::FrameSnapshot& snap) {
         const uint32_t bg2tm = static_cast<uint32_t>(lineReg(snap, 112, 12)) & 0x7FFFu;
         const uint32_t bg3tm = static_cast<uint32_t>(lineReg(snap, 112, 13)) & 0x7FFFu;
         // Real FF6 field engine always places tilemaps at VRAM $4800/$5000/$5800.
-        // Opening storm/title/logo (map 0x003, $0000/$1000/$1800, charBase1=$3000) and
-        // menus/credits use different tilemap bases and must stay Flat2D instead of
-        // extruding stale WRAM formation bytes into 3D cubes.
+        // FF6's opening storm/lightning/logo/title sequence uses map 0x003 with
+        // $0000/$1000/$1800 and charBase1=$3000 — route it to the 3D OpeningRenderer
+        // (matching ff6hd) instead of falling back to Flat2D or mis-extruding BG1.
+        const bool isOpeningLayout = (st.ppuMode == 1u && st.mapId == 0x003u &&
+                                      bg1tm == 0x0000u && bg2tm == 0x1000u &&
+                                      st.charBase1 == 0x3000u);
         const bool syntheticRegs = (bg1tm == 0u && bg2tm == 0u && bg3tm == 0u);
         const bool fieldVramLayout = (bg1tm == 0x4800u && bg2tm == 0x5000u) || syntheticRegs;
 
-        if (st.ppuMode == 7u && st.mapId <= 2u) {
+        if (isOpeningLayout) {
+            st.mode = SceneMode::Opening;
+        } else if (st.ppuMode == 7u && st.mapId <= 2u) {
             st.mode = SceneMode::World;
         } else if (st.ppuMode == 1u && !st.hasValidBg1 && battleBg < 64u && formation != 0u) {
             st.mode = SceneMode::Battle;

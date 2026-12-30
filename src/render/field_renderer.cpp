@@ -185,15 +185,23 @@ fn vs_main(in: VsIn) -> VsOut {
 @fragment
 fn fs_main(in: VsOut) -> FragOut {
     let p = vec2<i32>(i32(floor(in.vUv.x)), i32(floor(in.vUv.y)));
-    var tc = sampleTileColor(0u, p.x, p.y);
     let mode = i32(in.vMode + 0.5);
-    if (mode == 3 && tc.a < 0.5) {
-        discard;
-    }
-    if (tc.a < 0.5) {
-        let tc2 = sampleTileColor(1u, p.x, p.y);
-        if (tc2.a >= 0.5) {
-            tc = tc2;
+    var tc: vec4<f32>;
+    if (mode == 1) {
+        tc = sampleTileColor(1u, p.x, p.y);
+        if (tc.a < 0.5) {
+            tc = sampleTileColor(0u, p.x, p.y);
+        }
+    } else {
+        tc = sampleTileColor(0u, p.x, p.y);
+        if (mode == 3 && tc.a < 0.5) {
+            discard;
+        }
+        if (tc.a < 0.5) {
+            let tc2 = sampleTileColor(1u, p.x, p.y);
+            if (tc2.a >= 0.5) {
+                tc = tc2;
+            }
         }
     }
     var albedo = srgbToLinear(tc.rgb);
@@ -207,8 +215,16 @@ fn fs_main(in: VsOut) -> FragOut {
     let sh = shadowFactor(in.vLightPos);
 
     let hemi = 0.5 + 0.5 * N.y;
-    let ambient = mix(u.ambientColor * 0.55, u.ambientColor * 1.15, hemi) * in.vAo;
-    var lit = albedo * (ambient + u.sunColor * (ndl * mix(0.22, 1.0, sh)));
+    let ambient = mix(u.ambientColor * 0.62, u.ambientColor * 1.22, hemi) * in.vAo;
+    var lit = albedo * (ambient + u.sunColor * (ndl * mix(0.34, 1.0, sh)));
+
+    // Warm self-illumination for Narshe hearth windows / emissive tiles
+    if (mode == 5) {
+        let luma = dot(tc.rgb, vec3<f32>(0.2126, 0.7152, 0.0722));
+        let warm = clamp((tc.r - tc.b * 0.9) * 2.5, 0.0, 1.0);
+        let winGlow = smoothstep(0.28, 0.72, luma) * (0.35 + 0.65 * warm);
+        lit = lit + albedo * vec3<f32>(1.35, 0.86, 0.36) * winGlow;
+    }
 
     // Specular sheen on water tiles
     if (mode == 4) {

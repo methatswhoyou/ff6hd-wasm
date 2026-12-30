@@ -487,6 +487,9 @@ struct PlayerState {
     bool hd2dEnabled = true;
     bool showOverlay = false;
     bool openingShowcase = false;
+    bool liveOpeningActive = false;
+    bool liveOpeningSawStorm = false;
+    float liveOpeningTime = 0.0f;
     uint64_t totalFrames = 0;
     uint64_t emuFrames = 0;
     double smoothedDt = 1.0 / 60.0;
@@ -798,8 +801,91 @@ void onFrame(double dt, uint64_t /*frameIndex*/) {
 #else
         const ff6::FieldMapState mapState = ff6::extractFieldMapState(gPlayer.snap);
 #endif
-        if (gPlayer.hd2dEnabled && gPlayer.worldRenderer.isReady() &&
-            mapState.mode == ff6::SceneMode::World) {
+        if (mapState.mode == ff6::SceneMode::Opening) {
+            if (!gPlayer.liveOpeningActive) {
+                gPlayer.liveOpeningActive = true;
+                gPlayer.liveOpeningSawStorm = false;
+                gPlayer.liveOpeningTime = 0.0f;
+            }
+            gPlayer.liveOpeningTime += static_cast<float>(dt);
+        } else {
+            gPlayer.liveOpeningActive = false;
+            gPlayer.liveOpeningSawStorm = false;
+            gPlayer.liveOpeningTime = 0.0f;
+        }
+
+        if (gPlayer.hd2dEnabled && gPlayer.opening.isReady() && gPlayer.post.isReady() &&
+            mapState.mode == ff6::SceneMode::Opening) {
+            gPlayer.lastSceneMode = "Opening";
+            const float bri = std::clamp(static_cast<float>(mapState.brightness) / 15.0f, 0.0f, 1.0f);
+            const int32_t s1x = mapState.scrollX1 & 0x3FF;
+            const int32_t s1y = mapState.scrollY1 & 0x3FF;
+            const int32_t s2x = mapState.scrollX2 & 0x3FF;
+            const bool hasLogoSprites = (mapState.sprites.size() >= 10u);
+
+            // Detect storm cloud scroll phase (task-2057: s1=(0, 11->280), s1=(256, 287->1023))
+            if (s1y >= 8 && s1y <= 700) {
+                gPlayer.liveOpeningSawStorm = true;
+            }
+
+            render::OpeningParams op{};
+            op.time = gPlayer.openingTime;
+            op.brightness = bri;
+            op.useWidescreenTitleAspect = true;
+            op.boltReaction = 1.0f;
+            op.townFlash = 1.0f;
+
+            if (!gPlayer.liveOpeningSawStorm && hasLogoSprites && s1x == 256 && s1y == 0) {
+                // Early title card / copyright flash over dark storm clouds
+                op.scroll = 140.0f;
+                op.cloudFade = 0.35f * bri;
+                op.logoFade = 0.0f;
+                op.pan = 0.0f;
+                op.titleTime = 5.5f + std::fmod(gPlayer.liveOpeningTime, 3.0f);
+                op.reveal = 10.5f;
+                op.triggerBolts = false;
+            } else if (hasLogoSprites && s1x == 256 && s1y == 0 && gPlayer.liveOpeningSawStorm) {
+                // Final held burning logo + "FINAL FANTASY III" title + lightning over Narshe ridge
+                op.scroll = 512.0f;
+                op.cloudFade = 1.0f;
+                op.logoFade = 0.85f;
+                op.pan = 1.0f;
+                op.titleTime = 13.0f + std::fmod(gPlayer.openingTime, 12.0f);
+                op.reveal = 10.5f;
+                op.triggerBolts = true;
+            } else if (s1x == 256 && s2x != 0) {
+                // Pan / town silhouette reveal & lightning buildup
+                const float revealT = std::clamp(static_cast<float>(s1y) / 320.0f, 0.0f, 1.0f);
+                op.scroll = 420.0f + revealT * 116.0f;
+                op.cloudFade = 1.0f;
+                op.logoFade = revealT * 0.55f;
+                op.pan = 0.6f + 0.4f * revealT;
+                op.titleTime = 9.0f + revealT * 2.5f;
+                op.reveal = 10.5f;
+                op.triggerBolts = true;
+            } else {
+                // Storm cloud descent (s1y scrolls 11 -> 280) with volumetric lightning
+                const float descent = std::clamp(static_cast<float>(s1y) / 280.0f, 0.0f, 1.0f);
+                op.scroll = descent * 512.0f;
+                op.cloudFade = 1.0f;
+                op.logoFade = 0.0f;
+                op.pan = 0.0f;
+                op.titleTime = 0.0f;
+                op.reveal = 10.5f;
+                op.triggerBolts = true;
+            }
+
+            render::PostParams pp{};
+            pp.exposure = 1.15f;
+            pp.bloomThreshold = 0.65f;
+            pp.bloomStrength = 0.38f;
+            pp.lutStrength = 0.65f;
+            pp.useCinemaLut = true;
+            pp.vignette = 0.30f;
+            gPlayer.opening.renderToHdr(dev, q, enc, op);
+            gPlayer.post.render(dev, q, enc, gPlayer.opening.hdrColorView(), sceneDst, sceneFmt, pp);
+        } else if (gPlayer.hd2dEnabled && gPlayer.worldRenderer.isReady() &&
+                   mapState.mode == ff6::SceneMode::World) {
             gPlayer.lastSceneMode = "World";
 #ifdef __EMSCRIPTEN_PTHREADS__
             const ff6::WorldMapState& ws = gPlayer.activePacket->worldState;
@@ -887,9 +973,21 @@ void onFrame(double dt, uint64_t /*frameIndex*/) {
                 fp.fogColor[0] = (0.04f + br * 0.14f) * bri;
                 fp.fogColor[1] = (0.05f + bg * 0.14f) * bri;
                 fp.fogColor[2] = (0.09f + bb * 0.18f) * bri;
-                fp.ambientColor[0] = 0.28f + 0.10f * bri;
-                fp.ambientColor[1] = 0.30f + 0.10f * bri;
-                fp.ambientColor[2] = 0.38f + 0.12f * bri;
+                fp.ambientColor[0] = 0.32f + 0.12f * bri;
+                fp.ambientColor[1] = 0.34f + 0.12f * bri;
+                fp.ambientColor[2] = 0.42f + 0.14f * bri;
+            }
+            fp.lightCount = static_cast<uint32_t>(std::min<size_t>(fMesh.lights.size(), 8u));
+            for (uint32_t li = 0; li < fp.lightCount; ++li) {
+                const auto& l = fMesh.lights[li];
+                fp.lightPosRadius[li][0] = l.x;
+                fp.lightPosRadius[li][1] = l.y;
+                fp.lightPosRadius[li][2] = l.z;
+                fp.lightPosRadius[li][3] = l.radius;
+                fp.lightColorIntensity[li][0] = l.r;
+                fp.lightColorIntensity[li][1] = l.g;
+                fp.lightColorIntensity[li][2] = l.b;
+                fp.lightColorIntensity[li][3] = l.intensity;
             }
             gPlayer.fieldRenderer.render(
                 dev, q, enc, gPlayer.snesGpu, fMesh, fp,

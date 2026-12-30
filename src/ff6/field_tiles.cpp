@@ -103,6 +103,7 @@ TileClassification FieldTileDatabase::classifyRoleToken(const std::string& roleT
             tc.extrudeHeight = 28.0f;
             tc.solid = true;
             tc.castShadow = true;
+            tc.emissive = (tc.role == TileRole::Window);
             break;
         case TileRole::Cliff:
         case TileRole::Tree:
@@ -129,13 +130,32 @@ bool FieldTileDatabase::loadTileTsv(const std::string& path,
     while (std::getline(ifs, line)) {
         if (line.empty() || line[0] == '#') continue;
         std::istringstream iss(line);
-        std::string hashTok, roleTok, subTok;
-        if (!(iss >> hashTok >> roleTok)) continue;
+        std::vector<std::string> cols;
+        std::string tok;
+        while (iss >> tok) {
+            cols.push_back(std::move(tok));
+        }
+        if (cols.size() < 2u) continue;
         uint64_t hash = 0;
-        if (!parseHex64(hashTok, hash)) continue;
-        iss >> subTok;
+        if (!parseHex64(cols[0], hash)) continue;
+        const std::string& roleTok = cols[1];
+        const std::string subTok = (cols.size() >= 3u) ? cols[2] : std::string{};
 
         TileClassification tc = classifyRoleToken(roleTok);
+        if (roleTok == "emissive" || roleTok == "window") {
+            tc.emissive = true;
+        }
+        // Parse ff6hd column 15 height hint (0, 24, 32) on full TSV rows.
+        if (cols.size() >= 16u) {
+            char* end = nullptr;
+            const unsigned long h = std::strtoul(cols[15].c_str(), &end, 10);
+            if (end && *end == '\0' && h > 0ul && h <= 64ul) {
+                tc.heightHint = static_cast<uint8_t>(h);
+                if (tc.solid) {
+                    tc.extrudeHeight = static_cast<float>(h);
+                }
+            }
+        }
         if ((forceTree && roleTok != "ground") || subTok == "conifer" || subTok == "round_crown" ||
             subTok == "dry_tree" || subTok == "dry_stem") {
             tc.role = TileRole::Tree;
@@ -144,7 +164,7 @@ bool FieldTileDatabase::loadTileTsv(const std::string& path,
             tc.castShadow = true;
         } else if (forceRoof) {
             tc.role = TileRole::Roof;
-            tc.extrudeHeight = 40.0f;
+            tc.extrudeHeight = (tc.heightHint > 0u) ? static_cast<float>(tc.heightHint) : 24.0f;
             tc.solid = true;
             tc.castShadow = true;
         }

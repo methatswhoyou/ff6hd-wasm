@@ -29,8 +29,10 @@ enum class TileRole : uint8_t {
 struct TileClassification {
     TileRole role = TileRole::Unknown;
     float extrudeHeight = 0.0f;
+    uint8_t heightHint = 0;
     bool solid = false;
     bool castShadow = false;
+    bool emissive = false;
 };
 
 struct TerraceRegion {

@@ -78,7 +78,7 @@ void FieldGeometryBuilder::build(const emu::FrameSnapshot& snap,
     const int startTx = (state.scrollX1 >> 4) - 6;
     const int startTy = (state.scrollY1 >> 4) - 5;
 
-    // Cache classification per formId (max 256) to keep rebuilds fast at 60 Hz.
+    // Cache classification per formId (max 256) for BG1 and BG2 to keep rebuilds fast at 60 Hz.
     std::vector<TileClassification> formCache(256u);
     std::vector<bool> formCached(256u, false);
     auto classifyCached = [&](uint8_t formId) -> TileClassification {
@@ -87,6 +87,26 @@ void FieldGeometryBuilder::build(const emu::FrameSnapshot& snap,
             formCached[formId] = true;
         }
         return formCache[formId];
+    };
+
+    std::vector<TileClassification> formCache2(256u);
+    std::vector<bool> formCached2(256u, false);
+    auto classifyCached2 = [&](uint8_t formId) -> TileClassification {
+        if (!formCached2[formId]) {
+            formCache2[formId] = db.classifyFormation(snap, 1u, formId, state.charBase2);
+            formCached2[formId] = true;
+        }
+        return formCache2[formId];
+    };
+
+    auto tryAddWindowLight = [&](float lx, float ly, float lz) {
+        if (out.lights.size() >= 8u) return;
+        for (const auto& existing : out.lights) {
+            const float dx = existing.x - lx;
+            const float dz = existing.z - lz;
+            if (dx * dx + dz * dz < 48.0f * 48.0f) return;
+        }
+        out.lights.push_back({lx, ly, lz, 80.0f, 1.0f, 0.70f, 0.30f, 1.35f});
     };
 
     std::vector<CellInfo> grid(static_cast<size_t>(kWinW * kWinH));
@@ -106,16 +126,37 @@ void FieldGeometryBuilder::build(const emu::FrameSnapshot& snap,
             CellInfo ci{};
             ci.formId = formId;
             ci.tc = classifyCached(formId);
+            bool fromBg2 = false;
+
+            if (state.hasValidBg2 && (ci.tc.role == TileRole::Void || ci.tc.extrudeHeight <= 0.0f)) {
+                const int dx2 = (state.scrollX2 - state.scrollX1) >> 4;
+                const int dy2 = (state.scrollY2 - state.scrollY1) >> 4;
+                const uint32_t wx2 = static_cast<uint32_t>(tx + dx2) & state.bg2ClipX;
+                const uint32_t wy2 = static_cast<uint32_t>(ty + dy2) & state.bg2ClipY;
+                const uint8_t formId2 = wramByte(snap, 0x14000u + wy2 * 256u + wx2);
+                if (formId2 != 0u) {
+                    const TileClassification tc2 = classifyCached2(formId2);
+                    if (tc2.extrudeHeight > 0.0f && tc2.role != TileRole::Tree && tc2.role != TileRole::Prop) {
+                        ci.tc = tc2;
+                        fromBg2 = true;
+                    }
+                }
+            }
 
             const float mx = static_cast<float>(tx) * kTile;
             const float my = static_cast<float>(ty) * kTile;
             ci.baseY = db.queryTerraceElevation(state.mapId, mx + 8.0f, my + 8.0f);
             ci.topY = ci.baseY + ci.tc.extrudeHeight;
 
-            if (ci.tc.role == TileRole::Water) {
+            if (ci.tc.emissive || ci.tc.role == TileRole::Window) {
+                ci.mode = 5.0f;
+                tryAddWindowLight(mx + 8.0f, ci.baseY + 16.0f, my + ci.baseY + 16.0f);
+            } else if (ci.tc.role == TileRole::Water) {
                 ci.mode = 4.0f;
             } else if (ci.tc.role == TileRole::Tree || ci.tc.role == TileRole::Prop) {
                 ci.mode = 3.0f;
+            } else if (fromBg2) {
+                ci.mode = 1.0f;
             } else if (ci.tc.role == TileRole::Roof || ci.tc.role == TileRole::Cliff) {
                 ci.mode = 2.0f;
             } else {
@@ -276,13 +317,36 @@ void FieldGeometryBuilder::build(const emu::FrameSnapshot& snap,
     // Emit 3D upright OAM sprite billboards + ground contact shadow blobs.
     // FF6 field engine configures OBSEL for 16x16 small / 32x32 large sprites (unlike default 8x8/16x16).
     const bool realFf6Field = ((static_cast<uint32_t>(lineReg(snap, 112, 11)) & 0x7FFFu) == 0x4800u);
-    for (const auto& sp : state.sprites) {
+    const size_t nSpr = state.sprites.size();
+    std::vector<int> bottomMate(nSpr, -1);
+    if (realFf6Field) {
+        for (size_t i = 0; i < nSpr; ++i) {
+            if (state.sprites[i].large) continue;
+            for (size_t j = 0; j < nSpr; ++j) {
+                if (i == j || state.sprites[j].large) continue;
+                const int dx = std::abs(static_cast<int>(state.sprites[i].screenX) - static_cast<int>(state.sprites[j].screenX));
+                const int dy = static_cast<int>(state.sprites[j].screenY) - static_cast<int>(state.sprites[i].screenY);
+                if (dx <= 2 && dy == 16) {
+                    bottomMate[i] = static_cast<int>(j);
+                    break;
+                }
+            }
+        }
+    }
+
+    for (size_t i = 0; i < nSpr; ++i) {
+        const auto& sp = state.sprites[i];
         const bool is16 = realFf6Field ? true : sp.large;
         const float size = is16 ? (sp.large && realFf6Field ? 32.0f : 16.0f) : 8.0f;
+        const int mate = bottomMate[i];
+        const bool isTopHalf = (mate >= 0);
+        const float footScreenY = isTopHalf ? static_cast<float>(state.sprites[mate].screenY) : static_cast<float>(sp.screenY);
         const float mx = static_cast<float>(state.scrollX1 + sp.screenX);
-        const float my = static_cast<float>(state.scrollY1 + sp.screenY);
-        const float gy = db.queryTerraceElevation(state.mapId, mx + size * 0.5f, my + size * 0.75f);
-        const float zBase = my + size + gy;
+        const float footMy = static_cast<float>(state.scrollY1) + footScreenY;
+        const float gy = db.queryTerraceElevation(state.mapId, mx + size * 0.5f, footMy + size * 0.75f);
+        const float yBot = isTopHalf ? (gy + size) : gy;
+        const float yTop = yBot + size;
+        const float zBase = footMy + size + gy;
         const float flags = static_cast<float>((sp.hflip ? 1 : 0) | (sp.vflip ? 2 : 0) | (is16 ? 4 : 0));
 
         const float u0 = sp.hflip ? 1.0f : 0.0f;
@@ -292,14 +356,16 @@ void FieldGeometryBuilder::build(const emu::FrameSnapshot& snap,
 
         pushSpriteQuad(
             out.spriteVerts, out.spriteIndices,
-            {mx, gy + size, zBase, u0, v0, static_cast<float>(sp.tile), static_cast<float>(sp.palette), flags},
-            {mx + size, gy + size, zBase, u1, v0, static_cast<float>(sp.tile), static_cast<float>(sp.palette), flags},
-            {mx, gy, zBase, u0, v1, static_cast<float>(sp.tile), static_cast<float>(sp.palette), flags},
-            {mx + size, gy, zBase, u1, v1, static_cast<float>(sp.tile), static_cast<float>(sp.palette), flags});
+            {mx, yTop, zBase, u0, v0, static_cast<float>(sp.tile), static_cast<float>(sp.palette), flags},
+            {mx + size, yTop, zBase, u1, v0, static_cast<float>(sp.tile), static_cast<float>(sp.palette), flags},
+            {mx, yBot, zBase, u0, v1, static_cast<float>(sp.tile), static_cast<float>(sp.palette), flags},
+            {mx + size, yBot, zBase, u1, v1, static_cast<float>(sp.tile), static_cast<float>(sp.palette), flags});
 
-        // Ground contact shadow quad consumed directly by Phase 3 field_blob.{vert,frag}.wgsl.
-        pushBlobQuad(out.blobVerts, out.blobIndices, mx + size * 0.5f, gy + 0.25f, zBase - 1.0f,
-                     size * 0.55f, size * 0.35f);
+        // One ground contact shadow quad beneath the character's feet (skip duplicate under top half).
+        if (!isTopHalf) {
+            pushBlobQuad(out.blobVerts, out.blobIndices, mx + size * 0.5f, gy + 0.25f, zBase - 1.0f,
+                         size * 0.55f, size * 0.35f);
+        }
         ++out.spriteCount;
     }
 }
