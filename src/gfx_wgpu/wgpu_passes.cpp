@@ -1,6 +1,7 @@
 #include "wgpu_passes.hpp"
 
 #include <algorithm>
+#include <cstdio>
 #include <cstring>
 #include <memory>
 
@@ -261,9 +262,12 @@ void ReadbackPool::readTexture2D(const wgpu::Device& device, const wgpu::Queue& 
 
     st->staging.handle().MapAsync(
         wgpu::MapMode::Read, 0, static_cast<size_t>(totalSize), wgpu::CallbackMode::AllowSpontaneous,
-        [](wgpu::MapAsyncStatus status, wgpu::StringView, TexReadbackState* s) {
+        [](wgpu::MapAsyncStatus status, wgpu::StringView msg, TexReadbackState* s) {
             std::unique_ptr<TexReadbackState> guard(s);
             if (status != wgpu::MapAsyncStatus::Success) {
+                std::fprintf(stderr, "[readback] MapAsync failed status=%u msg=%.*s\n",
+                             static_cast<unsigned>(status), static_cast<int>(msg.length),
+                             msg.data ? msg.data : "");
                 guard->cb(false, {});
                 return;
             }

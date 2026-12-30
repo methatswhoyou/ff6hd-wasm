@@ -128,8 +128,8 @@ em++ -std=c++20 -O3 -Wall -Wextra \
   -sINITIAL_MEMORY=96MB \
   -sEXIT_RUNTIME=0 \
   -sASYNCIFY=0 \
-  -sEXPORTED_FUNCTIONS=_main,_malloc,_free,_ff6_player_open_rom,_ff6_player_export_save,_ff6_player_toggle_mute,_ff6_player_save_state,_ff6_player_load_state,_ff6_player_toggle_hd2d,_ff6_player_toggle_overlay,_ff6_player_toggle_opening,_ff6_player_load_rom_bytes \
-  -sEXPORTED_RUNTIME_METHODS=ccall,cwrap,FS,UTF8ToString,stringToUTF8 \
+  -sEXPORTED_FUNCTIONS=_main,_malloc,_free,_ff6_player_open_rom,_ff6_player_export_save,_ff6_player_toggle_mute,_ff6_player_save_state,_ff6_player_load_state,_ff6_player_toggle_hd2d,_ff6_player_toggle_overlay,_ff6_player_toggle_opening,_ff6_player_load_rom_bytes,_ff6_player_set_button,_ff6_player_request_bug_capture,_ff6_player_load_state_bytes,_ff6_player_open_state \
+  -sEXPORTED_RUNTIME_METHODS=ccall,cwrap,FS,HEAPU8,UTF8ToString,stringToUTF8 \
   --shell-file "${WEB_DIR}/shell.html" \
   "${TSV_EMBEDS[@]}" \
   "${ASSET_EMBEDS[@]}" \

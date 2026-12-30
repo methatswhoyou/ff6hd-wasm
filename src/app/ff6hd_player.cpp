@@ -25,6 +25,7 @@
 #include "../ff6/game_state.hpp"
 #include "../ff6/world_state.hpp"
 #include "../gfx_wgpu/wgpu_context.hpp"
+#include "../gfx_wgpu/wgpu_passes.hpp"
 #include "../platform/font_atlas.hpp"
 #include "../platform/web_app_loop.hpp"
 #include "../platform/web_audio.hpp"
@@ -85,6 +86,32 @@ EM_JS(void, js_publish_player_stats,
         workerFrames: workerFrames
     };
 });
+
+EM_JS(void, js_deliver_bug_capture_pixels, (const void* ptr, int byteLen, int w, int h), {
+    if (typeof window.__ff6OnBugPixels === 'function') {
+        const copy = (ptr && byteLen > 0) ? new Uint8Array(HEAPU8.buffer, ptr, byteLen).slice() : new Uint8Array(0);
+        window.__ff6OnBugPixels(copy, w, h);
+    }
+});
+
+EM_JS(void, js_deliver_bug_capture_state, (const void* ptr, int byteLen), {
+    if (typeof window.__ff6OnBugState === 'function') {
+        const copy = (ptr && byteLen > 0) ? new Uint8Array(HEAPU8.buffer, ptr, byteLen).slice() : new Uint8Array(0);
+        window.__ff6OnBugState(copy);
+    }
+});
+
+EM_JS(void, js_deliver_bug_capture_meta, (const char* jsonStr), {
+    if (typeof window.__ff6OnBugMeta === 'function') {
+        window.__ff6OnBugMeta(UTF8ToString(jsonStr));
+    }
+});
+
+EM_JS(void, js_trigger_bug_report_ui, (), {
+    if (typeof window.__ff6OpenBugReport === 'function') {
+        window.__ff6OpenBugReport();
+    }
+});
 #endif
 
 namespace {
@@ -118,9 +145,11 @@ struct MainEvent {
         SaveStateData,
         LoadStateResult,
         SaveSramData,
+        BugReportState,
     };
     Kind kind = Kind::RomLoaded;
     bool ok = false;
+    uint32_t crc32 = 0;
     std::string titleOrName;
     std::string path;
     bool download = false;
@@ -133,6 +162,7 @@ struct WorkerCommand {
         SaveState,
         LoadState,
         SaveSram,
+        CaptureBugState,
     };
     Kind kind = Kind::LoadRom;
     std::string nameOrPath;
@@ -201,6 +231,10 @@ public:
 
     void enqueueSaveSram(std::string path, bool download) {
         pushCmd(WorkerCommand{WorkerCommand::Kind::SaveSram, std::move(path), download, {}, {}});
+    }
+
+    void enqueueCaptureBugState() {
+        pushCmd(WorkerCommand{WorkerCommand::Kind::CaptureBugState, {}, false, {}, {}});
     }
 
     // Main-thread consumer: swaps in newest completed packet without copying FrameSnapshot.
@@ -277,42 +311,52 @@ private:
                         const auto dot = cmd.nameOrPath.find_last_of('.');
                         const std::string stem = (dot == std::string::npos) ? cmd.nameOrPath : cmd.nameOrPath.substr(0, dot);
                         activeRomStemPath = platform::sramPath(stem);
-                        pushEvent(MainEvent{MainEvent::Kind::RomLoaded, true, emu.romTitle(), cmd.nameOrPath, false, {}});
+                        pushEvent(MainEvent{MainEvent::Kind::RomLoaded, true, emu.romCrc32(), emu.romTitle(), cmd.nameOrPath, false, {}});
                     } else {
-                        pushEvent(MainEvent{MainEvent::Kind::RomLoaded, false, {}, cmd.nameOrPath, false, {}});
+                        pushEvent(MainEvent{MainEvent::Kind::RomLoaded, false, 0u, {}, cmd.nameOrPath, false, {}});
                     }
                     break;
                 }
                 case WorkerCommand::Kind::SaveState: {
                     if (!emu.isLoaded()) {
-                        pushEvent(MainEvent{MainEvent::Kind::SaveStateData, false, "Load a ROM first", cmd.nameOrPath, false, {}});
+                        pushEvent(MainEvent{MainEvent::Kind::SaveStateData, false, 0u, "Load a ROM first", cmd.nameOrPath, false, {}});
                         break;
                     }
                     auto st = emu.saveState();
-                    pushEvent(MainEvent{MainEvent::Kind::SaveStateData, !st.empty(),
+                    pushEvent(MainEvent{MainEvent::Kind::SaveStateData, !st.empty(), 0u,
                                         st.empty() ? "Failed capturing state" : "Saved slot 0",
                                         cmd.nameOrPath, false, std::move(st)});
                     break;
                 }
                 case WorkerCommand::Kind::LoadState: {
                     if (!emu.isLoaded()) {
-                        pushEvent(MainEvent{MainEvent::Kind::LoadStateResult, false, "Load a ROM first", {}, false, {}});
+                        pushEvent(MainEvent{MainEvent::Kind::LoadStateResult, false, 0u, "Load a ROM first", {}, false, {}});
                         break;
                     }
                     const bool ok = emu.loadState(cmd.bytes.data(), cmd.bytes.size());
                     workerWorldSig = 0;
-                    pushEvent(MainEvent{MainEvent::Kind::LoadStateResult, ok,
+                    pushEvent(MainEvent{MainEvent::Kind::LoadStateResult, ok, 0u,
                                         ok ? "Loaded slot 0" : "Invalid state in slot 0", {}, false, {}});
                     break;
                 }
                 case WorkerCommand::Kind::SaveSram: {
                     if (!emu.isLoaded()) {
-                        pushEvent(MainEvent{MainEvent::Kind::SaveSramData, false, "Load a ROM first", cmd.nameOrPath, cmd.download, {}});
+                        pushEvent(MainEvent{MainEvent::Kind::SaveSramData, false, 0u, "Load a ROM first", cmd.nameOrPath, cmd.download, {}});
                         break;
                     }
                     auto bat = emu.saveBattery();
-                    pushEvent(MainEvent{MainEvent::Kind::SaveSramData, !bat.empty(),
+                    pushEvent(MainEvent{MainEvent::Kind::SaveSramData, !bat.empty(), 0u,
                                         bat.empty() ? "No SRAM data yet" : "", cmd.nameOrPath, cmd.download, std::move(bat)});
+                    break;
+                }
+                case WorkerCommand::Kind::CaptureBugState: {
+                    if (!emu.isLoaded()) {
+                        pushEvent(MainEvent{MainEvent::Kind::BugReportState, false, 0u, {}, {}, false, {}});
+                        break;
+                    }
+                    auto st = emu.saveState();
+                    pushEvent(MainEvent{MainEvent::Kind::BugReportState, !st.empty(), emu.romCrc32(),
+                                        emu.romTitle(), {}, false, std::move(st)});
                     break;
                 }
             }
@@ -395,7 +439,7 @@ private:
                 sramCounter = 0u;
                 auto bat = emu.saveBattery();
                 if (!bat.empty()) {
-                    pushEvent(MainEvent{MainEvent::Kind::SaveSramData, true, "", autoSramPath, false, std::move(bat)});
+                    pushEvent(MainEvent{MainEvent::Kind::SaveSramData, true, 0u, "", autoSramPath, false, std::move(bat)});
                 }
             }
 
@@ -455,6 +499,7 @@ struct PlayerState {
     std::vector<MainEvent> workerEventScratch;
     const EmuPacket* activePacket = nullptr;
     std::string cachedRomTitle;
+    uint32_t cachedRomCrc32 = 0;
 #else
     emu::Emulator emu;
     emu::FrameSnapshot snap;
@@ -472,7 +517,9 @@ struct PlayerState {
     render::PostPipeline post;
     render::OpeningRenderer opening;
     render::UiOverlayRenderer uiOverlay;
+    gfx_wgpu::BlitHelper blitHelper;
     gfx_wgpu::Texture overlaySrcTex;
+    gfx_wgpu::Texture captureTex;
     platform::AudioSink audio;
     platform::FontAtlas font;
     platform::TextRenderer text;
@@ -490,6 +537,7 @@ struct PlayerState {
     bool liveOpeningActive = false;
     bool liveOpeningSawStorm = false;
     float liveOpeningTime = 0.0f;
+    bool bugCapturePending = false;
     uint64_t totalFrames = 0;
     uint64_t emuFrames = 0;
     double smoothedDt = 1.0 / 60.0;
@@ -511,6 +559,14 @@ std::string currentRomTitle() {
     return gPlayer.cachedRomTitle;
 #else
     return gPlayer.emu.romTitle();
+#endif
+}
+
+uint32_t currentRomCrc32() {
+#ifdef __EMSCRIPTEN_PTHREADS__
+    return gPlayer.cachedRomCrc32;
+#else
+    return gPlayer.emu.romCrc32();
 #endif
 }
 
@@ -618,6 +674,12 @@ void handleKey(const SDL_KeyboardEvent& k) {
         loadStateSlot0();
         return;
     }
+    if (down && k.key == SDLK_F8) {
+#ifdef __EMSCRIPTEN__
+        js_trigger_bug_report_ui();
+#endif
+        return;
+    }
     switch (k.key) {
         case SDLK_Z: setEmuButton(emu::Button::B, down); break;
         case SDLK_A: setEmuButton(emu::Button::Y, down); break;
@@ -677,6 +739,7 @@ void processWorkerEvents() {
             case MainEvent::Kind::RomLoaded:
                 if (ev.ok) {
                     gPlayer.cachedRomTitle = ev.titleOrName;
+                    gPlayer.cachedRomCrc32 = ev.crc32;
                     updateModeStatus();
                 } else {
                     platform::showNotification("ROM Error", "LakeSnes rejected " + ev.path, true);
@@ -707,6 +770,15 @@ void processWorkerEvents() {
                     platform::writeFileBytes(ev.path, ev.bytes.data(), ev.bytes.size());
                     platform::syncToDiskAsync();
                 }
+                break;
+            case MainEvent::Kind::BugReportState:
+#ifdef __EMSCRIPTEN__
+                if (ev.ok && !ev.bytes.empty()) {
+                    js_deliver_bug_capture_state(ev.bytes.data(), static_cast<int>(ev.bytes.size()));
+                } else {
+                    js_deliver_bug_capture_state(nullptr, 0);
+                }
+#endif
                 break;
         }
     }
@@ -766,9 +838,15 @@ void onFrame(double dt, uint64_t /*frameIndex*/) {
     gPlayer.openingTime += static_cast<float>(dt);
     auto enc = gPlayer.ctx.createEncoder("player_frame");
 
+    const bool doBugCapture = gPlayer.bugCapturePending && gPlayer.captureTex.handle();
+    if (doBugCapture) {
+        gPlayer.bugCapturePending = false;
+    }
+    const wgpu::TextureView finalDst = doBugCapture ? gPlayer.captureTex.defaultView() : view;
+    const wgpu::TextureFormat finalFmt = doBugCapture ? wgpu::TextureFormat::RGBA8Unorm : gPlayer.surfaceFormat;
     const bool useOverlay = gPlayer.showOverlay && gPlayer.uiOverlay.isReady() && gPlayer.overlaySrcTex.handle();
-    const wgpu::TextureView sceneDst = useOverlay ? gPlayer.overlaySrcTex.defaultView() : view;
-    const wgpu::TextureFormat sceneFmt = useOverlay ? wgpu::TextureFormat::RGBA8Unorm : gPlayer.surfaceFormat;
+    const wgpu::TextureView sceneDst = useOverlay ? gPlayer.overlaySrcTex.defaultView() : finalDst;
+    const wgpu::TextureFormat sceneFmt = useOverlay ? wgpu::TextureFormat::RGBA8Unorm : finalFmt;
 
     if (gPlayer.openingShowcase && gPlayer.opening.isReady() && gPlayer.post.isReady()) {
         gPlayer.lastSceneMode = "Opening";
@@ -1045,10 +1123,129 @@ void onFrame(double dt, uint64_t /*frameIndex*/) {
         gPlayer.uiOverlay.addTextUtf8(statusLine, 92.0f, 240.0f, 1.0f, 0.56f, 0.92f, 0.76f, 1.0f);
         gPlayer.uiOverlay.addTextUtf8("F2: HD-2D/2D  F3/Tab: Menu  F4: Opening", 92.0f, 268.0f, 1.0f, 0.70f, 0.80f, 0.96f, 1.0f);
         gPlayer.uiOverlay.render(dev, q, enc, gPlayer.overlaySrcTex.defaultView(),
-                                 view, gPlayer.surfaceFormat, 0.72f, 0.55f);
+                                 finalDst, finalFmt, 0.72f, 0.55f);
     }
 
-    gPlayer.ctx.submit(enc);
+    if (doBugCapture) {
+        gPlayer.blitHelper.blit(dev, enc, gPlayer.captureTex.defaultView(), view, gPlayer.surfaceFormat, false);
+#ifdef __EMSCRIPTEN__
+        std::ostringstream js;
+        const bool loaded = isRomLoaded();
+        js << "{";
+        js << "\"sceneMode\":\"" << gPlayer.lastSceneMode << "\"";
+        js << ",\"romLoaded\":" << (loaded ? "true" : "false");
+        std::string safeTitle;
+        for (char ch : currentRomTitle()) {
+            if (ch == '"' || ch == '\\') safeTitle.push_back('\\');
+            if (ch >= 32 && ch < 127) safeTitle.push_back(ch);
+        }
+        char crcBuf[16];
+        std::snprintf(crcBuf, sizeof(crcBuf), "%08X", currentRomCrc32());
+        js << ",\"romTitle\":\"" << safeTitle << "\"";
+        js << ",\"romCrc32\":\"" << crcBuf << "\"";
+        js << ",\"frames\":" << gPlayer.totalFrames;
+        js << ",\"emuFrames\":" << gPlayer.emuFrames;
+        js << ",\"fps\":" << fps;
+        js << ",\"avgFrameMs\":" << (gPlayer.smoothedDt * 1000.0);
+        js << ",\"emuThreadMs\":" << emuThreadMs;
+        js << ",\"hd2d\":" << (gPlayer.hd2dEnabled ? "true" : "false");
+        js << ",\"overlay\":" << (gPlayer.showOverlay ? "true" : "false");
+        js << ",\"openingShowcase\":" << (gPlayer.openingShowcase ? "true" : "false");
+        js << ",\"threaded\":" << (isThreaded ? "true" : "false");
+        js << ",\"wgpuErrors\":" << gPlayer.ctx.uncapturedErrorCount();
+        std::string safeErr;
+        for (char ch : gPlayer.ctx.lastError()) {
+            if (ch == '"' || ch == '\\') safeErr.push_back('\\');
+            else if (ch == '\n' || ch == '\r') safeErr.push_back(' ');
+            else if (ch >= 32 && ch < 127) safeErr.push_back(ch);
+        }
+        js << ",\"lastWgpuError\":\"" << safeErr << "\"";
+        if (loaded) {
+#ifdef __EMSCRIPTEN_PTHREADS__
+            const emu::FrameSnapshot* snapPtr = gPlayer.activePacket ? &gPlayer.activePacket->snap : nullptr;
+            const ff6::FieldMapState* msPtr = gPlayer.activePacket ? &gPlayer.activePacket->mapState : nullptr;
+            const ff6::FieldMesh* fmPtr = gPlayer.activePacket ? &gPlayer.activePacket->fieldMesh : nullptr;
+#else
+            const emu::FrameSnapshot* snapPtr = &gPlayer.snap;
+            const ff6::FieldMapState msLocal = ff6::extractFieldMapState(gPlayer.snap);
+            const ff6::FieldMapState* msPtr = &msLocal;
+            const ff6::FieldMesh* fmPtr = &gPlayer.fieldMesh;
+#endif
+            if (snapPtr && msPtr) {
+                char hexBuf[16];
+                std::snprintf(hexBuf, sizeof(hexBuf), "0x%03X", msPtr->mapId);
+                js << ",\"mapId\":\"" << hexBuf << "\"";
+                js << ",\"mapIdDec\":" << msPtr->mapId;
+                js << ",\"ppuMode\":" << static_cast<int>(msPtr->ppuMode);
+                js << ",\"brightness\":" << static_cast<int>(msPtr->brightness);
+                js << ",\"forcedBlank\":" << (ff6::lineReg(*snapPtr, 112, 10) != 0 ? "true" : "false");
+                js << ",\"scrollX1\":" << msPtr->scrollX1;
+                js << ",\"scrollY1\":" << msPtr->scrollY1;
+                js << ",\"scrollX2\":" << msPtr->scrollX2;
+                js << ",\"scrollY2\":" << msPtr->scrollY2;
+                js << ",\"scrollX3\":" << msPtr->scrollX3;
+                js << ",\"scrollY3\":" << msPtr->scrollY3;
+                std::snprintf(hexBuf, sizeof(hexBuf), "0x%04X", static_cast<unsigned>(ff6::lineReg(*snapPtr, 112, 11) & 0x7FFFu));
+                js << ",\"bg1tm\":\"" << hexBuf << "\"";
+                std::snprintf(hexBuf, sizeof(hexBuf), "0x%04X", static_cast<unsigned>(ff6::lineReg(*snapPtr, 112, 12) & 0x7FFFu));
+                js << ",\"bg2tm\":\"" << hexBuf << "\"";
+                std::snprintf(hexBuf, sizeof(hexBuf), "0x%04X", static_cast<unsigned>(ff6::lineReg(*snapPtr, 112, 13) & 0x7FFFu));
+                js << ",\"bg3tm\":\"" << hexBuf << "\"";
+                std::snprintf(hexBuf, sizeof(hexBuf), "0x%04X", static_cast<unsigned>(msPtr->charBase1));
+                js << ",\"charBase1\":\"" << hexBuf << "\"";
+                std::snprintf(hexBuf, sizeof(hexBuf), "0x%04X", static_cast<unsigned>(msPtr->charBase2));
+                js << ",\"charBase2\":\"" << hexBuf << "\"";
+                std::snprintf(hexBuf, sizeof(hexBuf), "0x%04X", static_cast<unsigned>(msPtr->objTileBase1));
+                js << ",\"objTileBase1\":\"" << hexBuf << "\"";
+                js << ",\"partyTileX\":" << static_cast<int>(msPtr->partyTileX);
+                js << ",\"partyTileY\":" << static_cast<int>(msPtr->partyTileY);
+                js << ",\"hasValidBg1\":" << (msPtr->hasValidBg1 ? "true" : "false");
+                js << ",\"hasValidBg2\":" << (msPtr->hasValidBg2 ? "true" : "false");
+                js << ",\"oamSprites\":" << msPtr->sprites.size();
+                if (fmPtr) {
+                    js << ",\"fieldFloorQuads\":" << fmPtr->floorQuads;
+                    js << ",\"fieldExtrudedQuads\":" << fmPtr->extrudedQuads;
+                    js << ",\"fieldSpriteCount\":" << fmPtr->spriteCount;
+                    js << ",\"fieldLightCount\":" << fmPtr->lights.size();
+                }
+            }
+        }
+        js << "}";
+        const std::string metaJson = js.str();
+        js_deliver_bug_capture_meta(metaJson.c_str());
+
+#ifdef __EMSCRIPTEN_PTHREADS__
+        if (loaded) {
+            gPlayer.worker.enqueueCaptureBugState();
+        } else {
+            js_deliver_bug_capture_state(nullptr, 0);
+        }
+#else
+        if (loaded) {
+            auto st = gPlayer.emu.saveState();
+            js_deliver_bug_capture_state(st.empty() ? nullptr : st.data(), static_cast<int>(st.size()));
+        } else {
+            js_deliver_bug_capture_state(nullptr, 0);
+        }
+#endif
+        gfx_wgpu::ReadbackPool::readTexture2D(
+            dev, q, enc, gPlayer.captureTex, 0u, 0u,
+            [](bool ok, const std::vector<uint8_t>& rgba) {
+                if (ok && rgba.size() == static_cast<size_t>(kOutW * kOutH * 4u)) {
+                    js_deliver_bug_capture_pixels(rgba.data(), static_cast<int>(rgba.size()),
+                                                  static_cast<int>(kOutW), static_cast<int>(kOutH));
+                } else {
+                    std::fprintf(stderr, "[bugcap] pixel readback failed ok=%d bytes=%zu expected=%u\n",
+                                 ok ? 1 : 0, rgba.size(), kOutW * kOutH * 4u);
+                    js_deliver_bug_capture_pixels(nullptr, 0, static_cast<int>(kOutW), static_cast<int>(kOutH));
+                }
+            });
+#else
+        gPlayer.ctx.submit(enc);
+#endif
+    } else {
+        gPlayer.ctx.submit(enc);
+    }
 
 #ifdef __EMSCRIPTEN__
     const uint64_t bgTotal =
@@ -1143,6 +1340,57 @@ EMSCRIPTEN_KEEPALIVE void ff6_player_toggle_overlay() {
 
 EMSCRIPTEN_KEEPALIVE void ff6_player_toggle_opening() {
     toggleOpening();
+}
+
+EMSCRIPTEN_KEEPALIVE void ff6_player_set_button(int btn, int pressed) {
+    if (btn < 0 || btn > 11) return;
+    setEmuButton(static_cast<emu::Button>(btn), pressed != 0);
+}
+
+EMSCRIPTEN_KEEPALIVE void ff6_player_request_bug_capture() {
+    gPlayer.bugCapturePending = true;
+}
+
+EMSCRIPTEN_KEEPALIVE void ff6_player_load_state_bytes(const uint8_t* data, int len) {
+    if (!isRomLoaded()) {
+        platform::showNotification("Load State", "Load a ROM first", true);
+        return;
+    }
+    if (!data || len <= 0) {
+        platform::showNotification("Load State", "Empty state buffer", true);
+        return;
+    }
+#ifdef __EMSCRIPTEN_PTHREADS__
+    std::vector<uint8_t> st(data, data + len);
+    gPlayer.worker.enqueueLoadState(std::move(st));
+#else
+    if (!gPlayer.emu.loadState(data, static_cast<size_t>(len))) {
+        platform::showNotification("Load State", "Invalid state file", true);
+        return;
+    }
+    platform::showNotification("Load State", "Loaded state file");
+#endif
+}
+
+EMSCRIPTEN_KEEPALIVE void ff6_player_open_state() {
+    if (!isRomLoaded()) {
+        platform::showNotification("Load State", "Load a ROM first", true);
+        return;
+    }
+    platform::showOpenFileDialog(
+        ".state", platform::romCacheDir(),
+        [](bool ok, const platform::PickedFile& file) {
+            if (!ok || file.bytes.empty()) return;
+#ifdef __EMSCRIPTEN_PTHREADS__
+            gPlayer.worker.enqueueLoadState(file.bytes);
+#else
+            if (!gPlayer.emu.loadState(file.bytes.data(), file.bytes.size())) {
+                platform::showNotification("Load State", "Invalid state file", true);
+                return;
+            }
+            platform::showNotification("Load State", "Loaded " + file.name);
+#endif
+        });
 }
 
 EMSCRIPTEN_KEEPALIVE void ff6_player_load_rom_bytes(const uint8_t* data, int len, const char* name) {
@@ -1293,11 +1541,18 @@ int main() {
                                            .renderAttachment = true, .sampled = true,
                                            .copySrc = false, .copyDst = false,
                                            .label = "player_overlay_src"});
+            gPlayer.captureTex = gfx_wgpu::Texture::create(
+                dev, gfx_wgpu::TextureDesc{.width = kOutW, .height = kOutH,
+                                           .format = gfx_wgpu::GlFormat::RGBA8,
+                                           .renderAttachment = true, .sampled = true,
+                                           .copySrc = true, .copyDst = false,
+                                           .label = "player_bug_capture"});
+            gPlayer.blitHelper.init(dev);
 
 #ifdef __EMSCRIPTEN_PTHREADS__
-            platform::showNotification("Ready [MT]", "Open ROM (.sfc) — F2: HD-2D | F3/Tab: Menu | F4: Opening | F5/F7: State");
+            platform::showNotification("Ready [MT]", "Open ROM (.sfc) — F2: HD-2D | F3/Tab: Menu | F4: Opening | F5/F7: State | F8: Report");
 #else
-            platform::showNotification("Ready", "Open ROM (.sfc) — F2: HD-2D | F3/Tab: Menu | F4: Opening | F5/F7: State");
+            platform::showNotification("Ready", "Open ROM (.sfc) — F2: HD-2D | F3/Tab: Menu | F4: Opening | F5/F7: State | F8: Report");
 #endif
             gPlayer.loop.attachAudio(&gPlayer.audio);
             gPlayer.loop.start(

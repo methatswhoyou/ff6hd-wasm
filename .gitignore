@@ -10,3 +10,4 @@ web/*
 !web/shell.html
 !web/shell_mt.html
 !web/coi-serviceworker.js
+!web/player_wrapper.js
