@@ -198,6 +198,8 @@ private:
     wgpu::BindGroupLayout hfCombineBgl_;
     wgpu::ComputePipeline hfCombinePipe_;
 
+    wgpu::BindGroup emptyBg_;
+
     wgpu::BindGroupLayout skyBgl_;
     wgpu::RenderPipeline skyPipe_;
     wgpu::BindGroup skyBg_;

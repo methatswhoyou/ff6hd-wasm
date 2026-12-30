@@ -78,9 +78,24 @@ void Context::initAsync(const char* canvasSelector, InitCallback onReady) {
             devDesc.SetUncapturedErrorCallback(
                 [](const wgpu::Device&, wgpu::ErrorType type, wgpu::StringView errMsg, Context* self) {
                     ++self->uncapturedErrors_;
-                    self->lastError_ = errMsg.data ? std::string(errMsg.data, errMsg.length) : "unknown wgpu error";
-                    std::fprintf(stderr, "[gfx_wgpu] Uncaptured error (%u): %s\n",
-                                 static_cast<unsigned>(type), self->lastError_.c_str());
+                    const std::string msg = errMsg.data ? std::string(errMsg.data, errMsg.length) : "unknown wgpu error";
+                    if (self->firstError_.empty()) {
+                        self->firstError_ = msg;
+                    }
+                    if (msg == self->lastError_) {
+                        ++self->repeatedSameError_;
+                        if (self->repeatedSameError_ < 3u) {
+                            std::fprintf(stderr, "[gfx_wgpu] Uncaptured error (%u): %s\n",
+                                         static_cast<unsigned>(type), msg.c_str());
+                        } else if (self->repeatedSameError_ == 3u) {
+                            std::fprintf(stderr, "[gfx_wgpu] (suppressing further identical error repeats)\n");
+                        }
+                    } else {
+                        self->repeatedSameError_ = 0u;
+                        self->lastError_ = msg;
+                        std::fprintf(stderr, "[gfx_wgpu] Uncaptured error (%u): %s\n",
+                                     static_cast<unsigned>(type), msg.c_str());
+                    }
                 },
                 st->self);
 

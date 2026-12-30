@@ -197,6 +197,10 @@ bool PostPipeline::init(const wgpu::Device& device,
     wgpu::BindGroupLayoutDescriptor emptyBgld{};
     emptyBgld.entryCount = 0;
     emptyBgl_ = device.CreateBindGroupLayout(&emptyBgld);
+    wgpu::BindGroupDescriptor emptyBgd{};
+    emptyBgd.layout = emptyBgl_;
+    emptyBgd.entryCount = 0;
+    emptyBg_ = device.CreateBindGroup(&emptyBgd);
 
     // bloom_down (@group(1) bindings 0..2)
     {
@@ -365,6 +369,7 @@ void PostPipeline::render(const wgpu::Device& device,
         wgpu::RenderPassDescriptor rpd{}; rpd.colorAttachmentCount = 1; rpd.colorAttachments = &ca;
         auto pass = encoder.BeginRenderPass(&rpd);
         pass.SetPipeline(downPipe_);
+        pass.SetBindGroup(0, emptyBg_);
         pass.SetBindGroup(1, bg);
         pass.Draw(3u);
         pass.End();
@@ -386,6 +391,7 @@ void PostPipeline::render(const wgpu::Device& device,
         wgpu::RenderPassDescriptor rpd{}; rpd.colorAttachmentCount = 1; rpd.colorAttachments = &ca;
         auto pass = encoder.BeginRenderPass(&rpd);
         pass.SetPipeline(upPipe_);
+        pass.SetBindGroup(0, emptyBg_);
         pass.SetBindGroup(1, bg);
         pass.Draw(3u);
         pass.End();
@@ -466,6 +472,7 @@ void PostPipeline::render(const wgpu::Device& device,
     wgpu::RenderPassDescriptor rpd{}; rpd.colorAttachmentCount = 1; rpd.colorAttachments = &ca;
     auto pass = encoder.BeginRenderPass(&rpd);
     pass.SetPipeline(pipe);
+    pass.SetBindGroup(0, emptyBg_);
     pass.SetBindGroup(1, bg);
     pass.Draw(3u);
     pass.End();

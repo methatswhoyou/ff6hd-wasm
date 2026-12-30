@@ -1089,8 +1089,8 @@ void onFrame(double dt, uint64_t /*frameIndex*/) {
         if (gPlayer.text.isReady()) {
             const float white[4] = {0.92f, 0.95f, 1.0f, 1.0f};
             const float muted[4] = {0.58f, 0.67f, 0.80f, 1.0f};
-            gPlayer.text.drawUtf8(dev, q, pass, "ff6hd WebGPU Player", 24.0f, 160.0f, 2.0f, kOutW, kOutH, white);
-            gPlayer.text.drawUtf8(dev, q, pass, "Open ROM (.sfc) — F2: HD-2D | F3/Tab: Menu | F4: Opening | F5/F7: State", 24.0f, 200.0f, 1.0f, kOutW, kOutH, muted);
+            gPlayer.text.drawUtf8(dev, q, pass, "ff6hd WebGPU Player", 24.0f, 160.0f, 2.0f, kOutW, kOutH, white, sceneFmt);
+            gPlayer.text.drawUtf8(dev, q, pass, "Open ROM (.sfc) — F2: HD-2D | F3/Tab: Menu | F4: Opening | F5/F7: State", 24.0f, 200.0f, 1.0f, kOutW, kOutH, muted, sceneFmt);
         }
         pass.End();
     }
@@ -1153,13 +1153,18 @@ void onFrame(double dt, uint64_t /*frameIndex*/) {
         js << ",\"openingShowcase\":" << (gPlayer.openingShowcase ? "true" : "false");
         js << ",\"threaded\":" << (isThreaded ? "true" : "false");
         js << ",\"wgpuErrors\":" << gPlayer.ctx.uncapturedErrorCount();
-        std::string safeErr;
-        for (char ch : gPlayer.ctx.lastError()) {
-            if (ch == '"' || ch == '\\') safeErr.push_back('\\');
-            else if (ch == '\n' || ch == '\r') safeErr.push_back(' ');
-            else if (ch >= 32 && ch < 127) safeErr.push_back(ch);
-        }
-        js << ",\"lastWgpuError\":\"" << safeErr << "\"";
+        auto jsonEscapeErr = [](const std::string& s) {
+            std::string out;
+            out.reserve(s.size());
+            for (char ch : s) {
+                if (ch == '"' || ch == '\\') out.push_back('\\');
+                else if (ch == '\n' || ch == '\r') out.push_back(' ');
+                else if (ch >= 32 && ch < 127) out.push_back(ch);
+            }
+            return out;
+        };
+        js << ",\"firstWgpuError\":\"" << jsonEscapeErr(gPlayer.ctx.firstError()) << "\"";
+        js << ",\"lastWgpuError\":\"" << jsonEscapeErr(gPlayer.ctx.lastError()) << "\"";
         if (loaded) {
 #ifdef __EMSCRIPTEN_PTHREADS__
             const emu::FrameSnapshot* snapPtr = gPlayer.activePacket ? &gPlayer.activePacket->snap : nullptr;

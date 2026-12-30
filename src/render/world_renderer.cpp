@@ -709,6 +709,10 @@ bool WorldRenderer::init(const wgpu::Device& device,
         wgpu::BindGroupLayoutDescriptor emptyBgld{};
         emptyBgld.entryCount = 0;
         wgpu::BindGroupLayout emptyBgl = device.CreateBindGroupLayout(&emptyBgld);
+        wgpu::BindGroupDescriptor emptyBgd{};
+        emptyBgd.layout = emptyBgl;
+        emptyBgd.entryCount = 0;
+        emptyBg_ = device.CreateBindGroup(&emptyBgd);
 
         std::array<wgpu::BindGroupLayoutEntry, 11> e{};
         setTexEntry(e[0], 0, wgpu::ShaderStage::Fragment, wgpu::TextureSampleType::Uint);
@@ -1379,6 +1383,7 @@ void WorldRenderer::render(const wgpu::Device& device,
 
         auto pass = encoder.BeginRenderPass(&rpd);
         pass.SetPipeline(skyPipe_);
+        pass.SetBindGroup(0, emptyBg_);
         pass.SetBindGroup(1, skyBg_);
         pass.Draw(3u);
         pass.End();

@@ -37,9 +37,12 @@ public:
     void submit(wgpu::CommandEncoder& encoder, const char* label = nullptr) const;
 
     uint32_t uncapturedErrorCount() const { return uncapturedErrors_; }
+    const std::string& firstError() const { return firstError_; }
     const std::string& lastError() const { return lastError_; }
     void resetErrors() {
         uncapturedErrors_ = 0;
+        repeatedSameError_ = 0;
+        firstError_.clear();
         lastError_.clear();
     }
 
@@ -52,6 +55,8 @@ private:
     wgpu::Queue queue_;
     bool ready_ = false;
     uint32_t uncapturedErrors_ = 0;
+    uint32_t repeatedSameError_ = 0;
+    std::string firstError_;
     std::string lastError_;
 };
 

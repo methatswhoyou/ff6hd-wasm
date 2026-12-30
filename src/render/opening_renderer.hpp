@@ -99,6 +99,7 @@ private:
     wgpu::BindGroupLayout boltsBgl1_;
     wgpu::BindGroupLayout titleBgl1_;
 
+    wgpu::BindGroup emptyBg_;
     wgpu::BindGroup cloudsBg1_;
     wgpu::BindGroup boltsBg1_;
     wgpu::BindGroup titleBg1_;

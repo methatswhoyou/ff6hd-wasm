@@ -244,6 +244,13 @@ bool TextRenderer::init(const wgpu::Device& device, const wgpu::Queue& queue,
     sd.nextInChain = &src;
     sd.label = "text_renderer_wgsl";
     wgpu::ShaderModule mod = device.CreateShaderModule(&sd);
+    if (!mod) {
+        std::fprintf(stderr, "[font_atlas] Failed to compile text renderer WGSL module\n");
+        return false;
+    }
+    shaderMod_ = std::move(mod);
+    defaultFormat_ = targetFormat;
+    pipelines_.clear();
 
     std::array<wgpu::BindGroupLayoutEntry, 2> bglE{};
     bglE[0].binding = 0;
@@ -275,7 +282,22 @@ bool TextRenderer::init(const wgpu::Device& device, const wgpu::Queue& queue,
     wgpu::PipelineLayoutDescriptor pld{};
     pld.bindGroupLayoutCount = 1;
     pld.bindGroupLayouts = &bgl_;
-    wgpu::PipelineLayout layout = device.CreatePipelineLayout(&pld);
+    pipelineLayout_ = device.CreatePipelineLayout(&pld);
+
+    wgpu::RenderPipeline pipe = getOrCreatePipeline(device, targetFormat);
+    return static_cast<bool>(pipe);
+}
+
+wgpu::RenderPipeline TextRenderer::getOrCreatePipeline(const wgpu::Device& device,
+                                                       wgpu::TextureFormat targetFormat) {
+    const uint32_t key = static_cast<uint32_t>(targetFormat);
+    auto it = pipelines_.find(key);
+    if (it != pipelines_.end()) {
+        return it->second;
+    }
+    if (!shaderMod_ || !pipelineLayout_) {
+        return {};
+    }
 
     std::array<wgpu::VertexAttribute, 3> attrs{};
     attrs[0].format = wgpu::VertexFormat::Float32x2;
@@ -307,14 +329,14 @@ bool TextRenderer::init(const wgpu::Device& device, const wgpu::Queue& queue,
     target.blend = &blend;
 
     wgpu::FragmentState fs{};
-    fs.module = mod;
+    fs.module = shaderMod_;
     fs.entryPoint = "fs_main";
     fs.targetCount = 1;
     fs.targets = &target;
 
     wgpu::RenderPipelineDescriptor rpd{};
-    rpd.layout = layout;
-    rpd.vertex.module = mod;
+    rpd.layout = pipelineLayout_;
+    rpd.vertex.module = shaderMod_;
     rpd.vertex.entryPoint = "vs_main";
     rpd.vertex.bufferCount = 1;
     rpd.vertex.buffers = &vbl;
@@ -322,15 +344,21 @@ bool TextRenderer::init(const wgpu::Device& device, const wgpu::Queue& queue,
     rpd.primitive.cullMode = wgpu::CullMode::None;
     rpd.fragment = &fs;
 
-    pipeline_ = device.CreateRenderPipeline(&rpd);
-    return static_cast<bool>(pipeline_);
+    wgpu::RenderPipeline pipe = device.CreateRenderPipeline(&rpd);
+    pipelines_[key] = pipe;
+    return pipe;
 }
 
 void TextRenderer::drawUtf8(const wgpu::Device& device, const wgpu::Queue& queue,
                             const wgpu::RenderPassEncoder& pass,
                             const std::string& utf8, float x, float y, float scale,
-                            uint32_t screenW, uint32_t screenH, const float color[4]) {
-    if (!pipeline_ || !atlas_ || utf8.empty()) return;
+                            uint32_t screenW, uint32_t screenH, const float color[4],
+                            wgpu::TextureFormat targetFormat) {
+    if (!atlas_ || utf8.empty()) return;
+    const wgpu::TextureFormat fmt =
+        (targetFormat == wgpu::TextureFormat::Undefined) ? defaultFormat_ : targetFormat;
+    wgpu::RenderPipeline pipe = getOrCreatePipeline(device, fmt);
+    if (!pipe) return;
 
     std::vector<TextVertex> verts;
     verts.reserve(utf8.size() * 6u);
@@ -385,7 +413,7 @@ void TextRenderer::drawUtf8(const wgpu::Device& device, const wgpu::Queue& queue
     uniformBuf_.upload(queue, &su, sizeof(su));
     vertexBuf_.upload(queue, verts.data(), neededBytes);
 
-    pass.SetPipeline(pipeline_);
+    pass.SetPipeline(pipe);
     pass.SetBindGroup(0, bindGroup_);
     pass.SetVertexBuffer(0, vertexBuf_.handle(), 0, neededBytes);
     pass.Draw(static_cast<uint32_t>(verts.size()));

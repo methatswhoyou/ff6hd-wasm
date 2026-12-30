@@ -856,6 +856,10 @@ bool BattleRenderer::init(const wgpu::Device& device,
     wgpu::BindGroupLayoutDescriptor emptyBgld{};
     emptyBgld.entryCount = 0;
     wgpu::BindGroupLayout emptyBgl = device.CreateBindGroupLayout(&emptyBgld);
+    wgpu::BindGroupDescriptor emptyBgd{};
+    emptyBgd.layout = emptyBgl;
+    emptyBgd.entryCount = 0;
+    emptyBg_ = device.CreateBindGroup(&emptyBgd);
 
     // 7. Shadow pipeline
     {
@@ -1724,6 +1728,7 @@ void BattleRenderer::render(const wgpu::Device& device,
             fpass.SetPipeline(frostPipe_);
             wgpu::Color c{0.20, 0.34, 0.48, 1.0};
             fpass.SetBlendConstant(&c);
+            fpass.SetBindGroup(0, emptyBg_);
             fpass.SetBindGroup(1, frostBg1_);
             fpass.Draw(3u);
             fpass.End();
@@ -1751,6 +1756,7 @@ void BattleRenderer::render(const wgpu::Device& device,
         auto pass = encoder.BeginRenderPass(&rpd);
         pass.SetScissorRect(0, 0, renderW_, battleH);
         pass.SetPipeline(glowPipe_);
+        pass.SetBindGroup(0, emptyBg_);
         pass.SetBindGroup(1, glowBg1_);
         pass.Draw(3u);
         pass.End();

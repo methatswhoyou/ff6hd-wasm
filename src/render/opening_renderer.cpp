@@ -349,6 +349,10 @@ bool OpeningRenderer::init(const wgpu::Device& device,
     wgpu::BindGroupLayoutDescriptor emptyBgld{};
     emptyBgld.entryCount = 0;
     emptyBgl_ = device.CreateBindGroupLayout(&emptyBgld);
+    wgpu::BindGroupDescriptor emptyBgd{};
+    emptyBgd.layout = emptyBgl_;
+    emptyBgd.entryCount = 0;
+    emptyBg_ = device.CreateBindGroup(&emptyBgd);
 
     // Pass 1: storm_clouds (MRT 2x RGBA16Float)
     {
@@ -564,6 +568,7 @@ void OpeningRenderer::renderToHdr(const wgpu::Device& /*device*/,
         rpd.colorAttachments = ca.data();
         auto pass = encoder.BeginRenderPass(&rpd);
         pass.SetPipeline(cloudsPipe_);
+        pass.SetBindGroup(0, emptyBg_);
         pass.SetBindGroup(1, cloudsBg1_);
         pass.Draw(3u);
         pass.End();
@@ -602,6 +607,7 @@ void OpeningRenderer::renderToHdr(const wgpu::Device& /*device*/,
         rpd.colorAttachments = ca.data();
         auto pass = encoder.BeginRenderPass(&rpd);
         pass.SetPipeline(boltsPipe_);
+        pass.SetBindGroup(0, emptyBg_);
         pass.SetBindGroup(1, boltsBg1_);
         pass.Draw(3u);
         pass.End();
@@ -636,6 +642,7 @@ void OpeningRenderer::renderToHdr(const wgpu::Device& /*device*/,
         rpd.depthStencilAttachment = &da;
         auto pass = encoder.BeginRenderPass(&rpd);
         pass.SetPipeline(titlePipe_);
+        pass.SetBindGroup(0, emptyBg_);
         pass.SetBindGroup(1, titleBg1_);
         pass.Draw(3u);
         pass.End();

@@ -198,6 +198,8 @@ private:
     wgpu::BindGroup spellBg0_;
     wgpu::BindGroup spellBg1_;
 
+    wgpu::BindGroup emptyBg_;
+
     wgpu::BindGroupLayout frostBgl1_;
     wgpu::RenderPipeline frostPipe_;
     wgpu::BindGroup frostBg1_;

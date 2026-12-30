@@ -49,12 +49,16 @@ public:
     bool init(const wgpu::Device& device, const wgpu::Queue& queue, const FontAtlas& atlas,
               wgpu::TextureFormat targetFormat = wgpu::TextureFormat::RGBA8Unorm);
 
+    wgpu::RenderPipeline getOrCreatePipeline(const wgpu::Device& device,
+                                             wgpu::TextureFormat targetFormat);
+
     void drawUtf8(const wgpu::Device& device, const wgpu::Queue& queue,
                   const wgpu::RenderPassEncoder& pass,
                   const std::string& utf8, float x, float y, float scale,
-                  uint32_t screenW, uint32_t screenH, const float color[4]);
+                  uint32_t screenW, uint32_t screenH, const float color[4],
+                  wgpu::TextureFormat targetFormat = wgpu::TextureFormat::Undefined);
 
-    bool isReady() const { return static_cast<bool>(pipeline_); }
+    bool isReady() const { return !pipelines_.empty(); }
 
 private:
     const FontAtlas* atlas_ = nullptr;
@@ -64,7 +68,10 @@ private:
     uint64_t vertexCapacityBytes_ = 0;
     wgpu::BindGroupLayout bgl_;
     wgpu::BindGroup bindGroup_;
-    wgpu::RenderPipeline pipeline_;
+    wgpu::ShaderModule shaderMod_;
+    wgpu::PipelineLayout pipelineLayout_;
+    wgpu::TextureFormat defaultFormat_ = wgpu::TextureFormat::RGBA8Unorm;
+    std::unordered_map<uint32_t, wgpu::RenderPipeline> pipelines_;
 };
 
 }  // namespace platform

@@ -578,6 +578,75 @@ def extract_uniform_offsets(spv_path: Path) -> tuple[uint := int, list[dict]]:
     return total_size, fields
 
 
+_UNIFORM_ARRAY_REMAP = {
+    "f32": ("vec4<f32>", ".x"),
+    "i32": ("vec4<i32>", ".x"),
+    "u32": ("vec4<u32>", ".x"),
+    "vec2<f32>": ("vec4<f32>", ".xy"),
+    "vec2<i32>": ("vec4<i32>", ".xy"),
+    "vec2<u32>": ("vec4<u32>", ".xy"),
+}
+
+
+def fix_wgsl_uniform_arrays(wgsl_text: str) -> str:
+    """Promote sub-16-byte std140 array elements in struct FF6Uniforms to vec4 so strict WGSL 1.0 passes."""
+    struct_m = re.search(r"(struct\s+FF6Uniforms\s*\{)(.*?)(\})", wgsl_text, re.S)
+    if not struct_m:
+        return wgsl_text
+    var_m = re.search(r"var<uniform>\s+(\w+)\s*:\s*FF6Uniforms\s*;", wgsl_text)
+    if not var_m:
+        return wgsl_text
+    gname = var_m.group(1)
+
+    remapped: dict[str, str] = {}
+    member_pat = re.compile(
+        r"\b(\w+)(\s*:\s*array<)(f32|i32|u32|vec2<f32>|vec2<i32>|vec2<u32>)(\s*,\s*\d+>)"
+    )
+
+    def _repl_member(m: re.Match) -> str:
+        fname, colon_arr, elem_ty, tail = m.groups()
+        new_ty, suffix = _UNIFORM_ARRAY_REMAP[elem_ty]
+        remapped[fname] = suffix
+        return f"{fname}{colon_arr}{new_ty}{tail}"
+
+    new_body = member_pat.sub(_repl_member, struct_m.group(2))
+    if not remapped:
+        return wgsl_text
+
+    text = wgsl_text[: struct_m.start(2)] + new_body + wgsl_text[struct_m.end(2) :]
+
+    # Rewrite indexed reads `<gname>.<fname>[...]` -> `<gname>.<fname>[...].x` / `.xy`.
+    # Requiring `[` immediately after `fname` avoids matching prefix-sharing names like uBoltReaction.
+    for fname, suffix in remapped.items():
+        pat = re.compile(rf"\b{re.escape(gname)}\.{re.escape(fname)}\[")
+        out_parts: list[str] = []
+        pos = 0
+        while True:
+            hit = pat.search(text, pos)
+            if not hit:
+                out_parts.append(text[pos:])
+                break
+            open_idx = hit.end() - 1
+            depth = 1
+            i = open_idx + 1
+            n = len(text)
+            while i < n and depth > 0:
+                ch = text[i]
+                if ch == "[":
+                    depth += 1
+                elif ch == "]":
+                    depth -= 1
+                i += 1
+            if depth != 0:
+                raise RuntimeError(f"Unbalanced brackets while rewriting {gname}.{fname}[...]")
+            out_parts.append(text[pos:i])
+            out_parts.append(suffix)
+            pos = i
+        text = "".join(out_parts)
+
+    return text
+
+
 def compile_one(rel_path: str) -> dict:
     stage = Path(rel_path).suffix.lstrip(".")
     stem = rel_path.replace("/", "_")
@@ -609,15 +678,22 @@ def compile_one(rel_path: str) -> dict:
             if p3.returncode != 0:
                 return {"shader": rel_path, "stage": stage, "ok": False, "step": "naga", "error": (p3.stdout + p3.stderr).strip()[:600]}
 
-            if stage == "frag":
-                wgsl_text = out_wgsl.read_text(encoding="utf-8")
-                if "diagnostic(off, derivative_uniformity);" not in wgsl_text:
-                    lines = wgsl_text.splitlines(keepends=True)
-                    insert_at = 0
-                    while insert_at < len(lines) and (lines[insert_at].startswith("enable ") or lines[insert_at].strip() == ""):
-                        insert_at += 1
-                    lines.insert(insert_at, "diagnostic(off, derivative_uniformity);\n\n")
-                    out_wgsl.write_text("".join(lines), encoding="utf-8")
+            wgsl_text = out_wgsl.read_text(encoding="utf-8")
+            if stage == "frag" and "diagnostic(off, derivative_uniformity);" not in wgsl_text:
+                lines = wgsl_text.splitlines(keepends=True)
+                insert_at = 0
+                while insert_at < len(lines) and (lines[insert_at].startswith("enable ") or lines[insert_at].strip() == ""):
+                    insert_at += 1
+                lines.insert(insert_at, "diagnostic(off, derivative_uniformity);\n\n")
+                wgsl_text = "".join(lines)
+
+            wgsl_text = fix_wgsl_uniform_arrays(wgsl_text)
+            out_wgsl.write_text(wgsl_text, encoding="utf-8")
+
+            # Strict WGSL 1.0 round-trip validation (catches alignment/stride issues rejected by WebKit & Firefox).
+            p4 = subprocess.run(["naga", str(out_wgsl)], capture_output=True, text=True)
+            if p4.returncode != 0:
+                return {"shader": rel_path, "stage": stage, "ok": False, "step": "naga-wgsl-validate", "error": (p4.stdout + p4.stderr).strip()[:600]}
 
         return {
             "shader": rel_path,

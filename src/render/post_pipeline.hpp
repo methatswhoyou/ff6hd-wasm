@@ -75,6 +75,7 @@ private:
     gfx_wgpu::Buffer finalUbo_; // 560 B
 
     wgpu::BindGroupLayout emptyBgl_;
+    wgpu::BindGroup emptyBg_;
     wgpu::BindGroupLayout downBgl1_;
     wgpu::RenderPipeline downPipe_;
 

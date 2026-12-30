@@ -99,6 +99,7 @@ private:
     wgpu::BindGroupLayout uiBgl1_;
 
     WGPUTextureView cachedBlur0View_ = nullptr;
+    wgpu::BindGroup emptyBg_;
     wgpu::BindGroup blurBg0_;
     wgpu::BindGroup blurBg1_;
     wgpu::BindGroup backdropBg_;
