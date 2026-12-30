@@ -1,0 +1,10 @@
+work/
+ghidra_proj/
+extracted/
+generated/
+analysis/
+third_party/
+scripts/__pycache__/
+*.pyc
+web/*
+!web/shell.html
