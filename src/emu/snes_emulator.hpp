@@ -37,6 +37,7 @@ struct FrameSnapshot {
     std::array<uint16_t, 256u> oam{};
     std::array<uint16_t, 32u> oamHi{};
     std::array<uint8_t, 256u * 224u * 4u> compositeRgba{};
+    std::array<uint8_t, 256u * 224u * 4u> uiOverlayRgba{};
 
     uint32_t frameNumber = 0;
     uint8_t ppuModeMid = 0;
@@ -78,6 +79,7 @@ private:
 
     Snes* snes_ = nullptr;
     FrameSnapshot* activeSnap_ = nullptr;
+    std::array<uint8_t, 256u * 224u> uiMask_{};
     bool loaded_ = false;
     bool lastEvenFrame_ = true;
     uint32_t frameCount_ = 0;

@@ -57,6 +57,17 @@ void SnesGpuState::init(const wgpu::Device& device) {
                     .copyDst = true,
                     .label = "uComposite",
                 });
+
+    uiOverlay_ = gfx_wgpu::Texture::create(
+        device, gfx_wgpu::TextureDesc{
+                    .width = 256u,
+                    .height = 224u,
+                    .format = gfx_wgpu::GlFormat::RGBA8,
+                    .sampled = true,
+                    .copySrc = false,
+                    .copyDst = true,
+                    .label = "uUiOverlay",
+                });
 }
 
 void SnesGpuState::upload(const wgpu::Queue& queue, const emu::FrameSnapshot& snap) const {
@@ -65,6 +76,7 @@ void SnesGpuState::upload(const wgpu::Queue& queue, const emu::FrameSnapshot& sn
     oam_.upload2D(queue, snap.oam.data(), 2u, 0, 0);
     oamHi_.upload2D(queue, snap.oamHi.data(), 2u, 0, 0);
     composite_.upload2D(queue, snap.compositeRgba.data(), 4u, 0, 0);
+    uiOverlay_.upload2D(queue, snap.uiOverlayRgba.data(), 4u, 0, 0);
 }
 
 }  // namespace render

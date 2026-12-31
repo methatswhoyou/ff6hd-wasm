@@ -54,6 +54,53 @@ inline void writeLineReg(FrameSnapshot& snap, int line, int col, int32_t val) {
     snap.snesMemory[base + 1u] = static_cast<uint16_t>((u >> 16) & 0xFFFFu);
 }
 
+inline bool ppuWindowState(const Ppu* ppu, int layer, int x) {
+    const WindowLayer& w = ppu->windowLayer[layer];
+    if (!w.window1enabled && !w.window2enabled) return false;
+    bool test1 = (x >= ppu->window1left && x <= ppu->window1right);
+    if (w.window1inversed) test1 = !test1;
+    if (w.window1enabled && !w.window2enabled) return test1;
+    bool test2 = (x >= ppu->window2left && x <= ppu->window2right);
+    if (w.window2inversed) test2 = !test2;
+    if (!w.window1enabled && w.window2enabled) return test2;
+    switch (w.maskLogic) {
+        case 0: return test1 || test2;
+        case 1: return test1 && test2;
+        case 2: return test1 != test2;
+        case 3: return test1 == test2;
+    }
+    return false;
+}
+
+inline uint8_t sampleBgPixel(const Ppu* ppu, int layer, int bpp, int x, int line, uint8_t& outPal) {
+    const BgLayer& bg = ppu->bgLayer[layer];
+    const int lx = (x + bg.hScroll) & 0x3FF;
+    const int ly = (line + bg.vScroll) & 0x3FF;
+    const int tileBits = bg.bigTiles ? 4 : 3;
+    const int tileHighBit = bg.bigTiles ? 0x200 : 0x100;
+    uint32_t tmAdr = static_cast<uint32_t>(bg.tilemapAdr) +
+                     static_cast<uint32_t>(((ly >> tileBits) & 0x1F) << 5 | ((lx >> tileBits) & 0x1F));
+    if ((lx & tileHighBit) && bg.tilemapWider) tmAdr += 0x400u;
+    if ((ly & tileHighBit) && bg.tilemapHigher) tmAdr += bg.tilemapWider ? 0x800u : 0x400u;
+    const uint16_t entry = ppu->vram[tmAdr & 0x7FFFu];
+    outPal = static_cast<uint8_t>((entry >> 10) & 7u);
+    const int row = (entry & 0x8000u) ? (7 - (ly & 7)) : (ly & 7);
+    const int col = (entry & 0x4000u) ? (lx & 7) : (7 - (lx & 7));
+    int tileNum = entry & 0x3FF;
+    if (bg.bigTiles) {
+        if (((lx & 8) != 0) ^ ((entry & 0x4000u) != 0)) tileNum += 1;
+        if (((ly & 8) != 0) ^ ((entry & 0x8000u) != 0)) tileNum += 0x10;
+    }
+    const uint32_t base = static_cast<uint32_t>(bg.tileAdr) + static_cast<uint32_t>((tileNum & 0x3FF) * 4 * bpp);
+    const uint16_t plane1 = ppu->vram[(base + static_cast<uint32_t>(row)) & 0x7FFFu];
+    uint8_t px = static_cast<uint8_t>(((plane1 >> col) & 1u) | (((plane1 >> (8 + col)) & 1u) << 1));
+    if (bpp > 2) {
+        const uint16_t plane2 = ppu->vram[(base + 8u + static_cast<uint32_t>(row)) & 0x7FFFu];
+        px = static_cast<uint8_t>(px | (((plane2 >> col) & 1u) << 2) | (((plane2 >> (8 + col)) & 1u) << 3));
+    }
+    return px;
+}
+
 }  // namespace
 
 Emulator::~Emulator() {
@@ -189,6 +236,65 @@ void Emulator::captureLine(Ppu* ppu, int line) {
     for (int i = 0; i < 8; ++i) {
         writeLineReg(snap, line, 24 + i, static_cast<int32_t>(ppu->m7matrix[i]));
     }
+
+    // Per-scanline UI overlay capture for HD-2D scenes (1-indexed line 1..224 -> row y=line-1).
+    if (line >= 1 && line <= 224 && !ppu->forcedBlank && ppu->brightness > 0 && ppu->mode == 1) {
+        const int y = line - 1;
+        const uint16_t bg1tm = ppu->bgLayer[0].tilemapAdr & 0x7FFFu;
+        const uint16_t bg2tm = ppu->bgLayer[1].tilemapAdr & 0x7FFFu;
+        const uint16_t bg3tm = ppu->bgLayer[2].tilemapAdr & 0x7FFFu;
+        const bool bg1En = ppu->layer[0].mainScreenEnabled;
+        const bool bg3En = ppu->layer[2].mainScreenEnabled;
+
+        if (bg1tm == 0x4000u && bg1En) {
+            // Mode A: Bordered dialogue/menu box (blue gradient fill + silver frame on BG1 + text on BG3).
+            for (int x = 0; x < 256; ++x) {
+                uint8_t p1 = 0, p3 = 0;
+                const bool hit1 = (!ppu->layer[0].mainScreenWindowed || !ppuWindowState(ppu, 0, x)) &&
+                                  sampleBgPixel(ppu, 0, 4, x, line, p1) != 0u;
+                const bool hit3 = bg3En && (!ppu->layer[2].mainScreenWindowed || !ppuWindowState(ppu, 2, x)) &&
+                                  sampleBgPixel(ppu, 2, 2, x, line, p3) != 0u;
+                if (hit1 || hit3) {
+                    uiMask_[static_cast<size_t>(y) * 256u + static_cast<size_t>(x)] = 1u;
+                }
+            }
+        } else if (bg3tm == 0x4400u && bg3En) {
+            // Mode B: Borderless narration/subtitle/banner text on BG3.
+            const uint32_t bri = ppu->brightness;
+            for (int x = 0; x < 256; ++x) {
+                if (ppu->layer[2].mainScreenWindowed && ppuWindowState(ppu, 2, x)) continue;
+                uint8_t pal = 0;
+                const uint8_t ci = sampleBgPixel(ppu, 2, 2, x, line, pal);
+                if (ci != 0u) {
+                    const uint16_t c = ppu->cgram[(static_cast<uint32_t>(pal) * 4u + ci) & 0xFFu];
+                    const uint32_t r5 = c & 31u;
+                    const uint32_t g5 = (c >> 5) & 31u;
+                    const uint32_t b5 = (c >> 10) & 31u;
+                    const size_t idx = static_cast<size_t>(y) * 256u + static_cast<size_t>(x);
+                    snap.uiOverlayRgba[idx * 4u + 0u] = static_cast<uint8_t>(((r5 << 3) | (r5 >> 2)) * bri / 15u);
+                    snap.uiOverlayRgba[idx * 4u + 1u] = static_cast<uint8_t>(((g5 << 3) | (g5 >> 2)) * bri / 15u);
+                    snap.uiOverlayRgba[idx * 4u + 2u] = static_cast<uint8_t>(((b5 << 3) | (b5 >> 2)) * bri / 15u);
+                    snap.uiOverlayRgba[idx * 4u + 3u] = 255u;
+                    uiMask_[idx] = 2u;
+                }
+            }
+        } else if (line <= 144 && bg3En && bg3tm != 0x5800u && bg1tm != 0x4800u &&
+                   !(bg1tm == 0x0000u && bg2tm == 0x1000u)) {
+            // Mode C: Top-of-screen battle spell/dialogue banner (guarded by battle WRAM state).
+            const uint8_t battleBg = snes_->ram[0x11E0u];
+            const uint16_t formation = static_cast<uint16_t>(snes_->ram[0x11E2u] | (snes_->ram[0x11E3u] << 8));
+            if (battleBg < 64u && formation != 0u) {
+                for (int x = 0; x < 256; ++x) {
+                    if (ppu->layer[2].mainScreenWindowed && ppuWindowState(ppu, 2, x)) continue;
+                    uint8_t pal = 0;
+                    const uint8_t ci = sampleBgPixel(ppu, 2, 2, x, line, pal);
+                    if (ci != 0u) {
+                        uiMask_[static_cast<size_t>(y) * 256u + static_cast<size_t>(x)] = 1u;
+                    }
+                }
+            }
+        }
+    }
 }
 
 void Emulator::runFrame(FrameSnapshot& outSnap, std::vector<int16_t>& outAudioStereo) {
@@ -197,6 +303,8 @@ void Emulator::runFrame(FrameSnapshot& outSnap, std::vector<int16_t>& outAudioSt
     outSnap.scanlinesCaptured = 0;
     outSnap.ppuModeMid = 0;
     outSnap.brightnessMid = 0;
+    outSnap.uiOverlayRgba.fill(0u);
+    uiMask_.fill(0u);
     activeSnap_ = &outSnap;
 
     snes_runFrame(snes_);
@@ -229,6 +337,16 @@ void Emulator::runFrame(FrameSnapshot& outSnap, std::vector<int16_t>& outAudioSt
             dst[di + 1u] = g;
             dst[di + 2u] = b;
             dst[di + 3u] = 255u;
+        }
+    }
+
+    // Fill composite RGB for masked UI pixels (captures exact HDMA fixedColor gradients).
+    for (size_t i = 0; i < 256u * 224u; ++i) {
+        if (uiMask_[i] == 1u) {
+            outSnap.uiOverlayRgba[i * 4u + 0u] = dst[i * 4u + 0u];
+            outSnap.uiOverlayRgba[i * 4u + 1u] = dst[i * 4u + 1u];
+            outSnap.uiOverlayRgba[i * 4u + 2u] = dst[i * 4u + 2u];
+            outSnap.uiOverlayRgba[i * 4u + 3u] = 255u;
         }
     }
 

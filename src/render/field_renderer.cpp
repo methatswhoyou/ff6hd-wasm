@@ -381,6 +381,7 @@ struct PostUbo {
 @group(0) @binding(1) var uHdr: texture_2d<f32>;
 @group(0) @binding(2) var uDepth: texture_depth_2d;
 @group(0) @binding(3) var uSamp: sampler;
+@group(0) @binding(4) var uUiOverlay: texture_2d<f32>;
 
 struct VsOut {
     @builtin(position) pos: vec4<f32>,
@@ -443,7 +444,14 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
 
     let mapped = acesTonemap(hdr);
     let srgb = pow(max(mapped, vec3<f32>(0.0)), vec3<f32>(1.0 / 2.2));
-    return vec4<f32>(srgb, 1.0);
+    let uiPx = clamp(vec2<i32>(i32(in.uv.x * 256.0), i32(in.uv.y * 224.0)),
+                     vec2<i32>(0, 0), vec2<i32>(255, 223));
+    let uiCol = textureLoad(uUiOverlay, uiPx, 0);
+    var finalCol = srgb;
+    if (uiCol.a > 0.01) {
+        finalCol = mix(finalCol, uiCol.rgb, uiCol.a);
+    }
+    return vec4<f32>(finalCol, 1.0);
 }
 )";
 
@@ -953,10 +961,10 @@ bool FieldRenderer::init(const wgpu::Device& device,
         spritePipe_ = device.CreateRenderPipeline(&rpd);
     }
 
-    // 5. Post-process DoF + Bloom + ACES tonemap pipeline
+    // 5. Post-process DoF + Bloom + ACES tonemap + UI overlay pipeline
     {
         postMod_ = compileWgsl(device, kFieldPostWgsl, "field_post_wgsl");
-        std::array<wgpu::BindGroupLayoutEntry, 4> e{};
+        std::array<wgpu::BindGroupLayoutEntry, 5> e{};
         e[0].binding = 0;
         e[0].visibility = wgpu::ShaderStage::Fragment;
         e[0].buffer.type = wgpu::BufferBindingType::Uniform;
@@ -971,6 +979,10 @@ bool FieldRenderer::init(const wgpu::Device& device,
         e[3].binding = 3;
         e[3].visibility = wgpu::ShaderStage::Fragment;
         e[3].sampler.type = wgpu::SamplerBindingType::Filtering;
+        e[4].binding = 4;
+        e[4].visibility = wgpu::ShaderStage::Fragment;
+        e[4].texture.sampleType = wgpu::TextureSampleType::Float;
+        e[4].texture.viewDimension = wgpu::TextureViewDimension::e2D;
 
         wgpu::BindGroupLayoutDescriptor bgld{};
         bgld.entryCount = e.size();
@@ -986,7 +998,7 @@ bool FieldRenderer::init(const wgpu::Device& device,
         (void)p;
     }
 
-    // Pre-create static bind groups (shadow, blob0, blob1, post).
+    // Pre-create static bind groups (shadow, blob0, blob1). postBg_ is built lazily with uUiOverlay.
     {
         wgpu::BindGroupEntry be{};
         be.binding = 0; be.buffer = shadowUbo_.handle(); be.size = sizeof(ShadowUboData);
@@ -1006,16 +1018,6 @@ bool FieldRenderer::init(const wgpu::Device& device,
         e1.binding = 0; e1.buffer = blobFragUbo_.handle(); e1.size = 16u;
         wgpu::BindGroupDescriptor bd1{}; bd1.layout = blobBgl1_; bd1.entryCount = 1; bd1.entries = &e1;
         blobBg1_ = device.CreateBindGroup(&bd1);
-        ++bgCreateCount_;
-    }
-    {
-        std::array<wgpu::BindGroupEntry, 4> be{};
-        be[0].binding = 0; be[0].buffer = postUbo_.handle(); be[0].size = sizeof(PostUboData);
-        be[1].binding = 1; be[1].textureView = hdrColor_.defaultView();
-        be[2].binding = 2; be[2].textureView = sceneDepth_.defaultView();
-        be[3].binding = 3; be[3].sampler = linearSampler_;
-        wgpu::BindGroupDescriptor bgd{}; bgd.layout = postBgl_; bgd.entryCount = be.size(); bgd.entries = be.data();
-        postBg_ = device.CreateBindGroup(&bgd);
         ++bgCreateCount_;
     }
 
@@ -1153,7 +1155,7 @@ void FieldRenderer::render(const wgpu::Device& device,
 
     // Lazily rebuild SNES-dependent bind groups only if SnesGpuState texture handle changes.
     const WGPUTexture snesKey = snesGpu.snesMemory().handle().Get();
-    if (!geoBg_ || !spriteBg_ || cachedSnesKey_ != snesKey) {
+    if (!geoBg_ || !spriteBg_ || !postBg_ || cachedSnesKey_ != snesKey) {
         {
             std::array<wgpu::BindGroupEntry, 5> be{};
             be[0].binding = 0; be[0].buffer = geoUbo_.handle(); be[0].size = sizeof(GeoUboData);
@@ -1174,6 +1176,17 @@ void FieldRenderer::render(const wgpu::Device& device,
             be[4].binding = 4; be[4].sampler = shadowCmpSampler_;
             wgpu::BindGroupDescriptor bgd{}; bgd.layout = spriteBgl_; bgd.entryCount = be.size(); bgd.entries = be.data();
             spriteBg_ = device.CreateBindGroup(&bgd);
+            ++bgCreateCount_;
+        }
+        {
+            std::array<wgpu::BindGroupEntry, 5> be{};
+            be[0].binding = 0; be[0].buffer = postUbo_.handle(); be[0].size = sizeof(PostUboData);
+            be[1].binding = 1; be[1].textureView = hdrColor_.defaultView();
+            be[2].binding = 2; be[2].textureView = sceneDepth_.defaultView();
+            be[3].binding = 3; be[3].sampler = linearSampler_;
+            be[4].binding = 4; be[4].textureView = snesGpu.uiOverlay().defaultView();
+            wgpu::BindGroupDescriptor bgd{}; bgd.layout = postBgl_; bgd.entryCount = be.size(); bgd.entries = be.data();
+            postBg_ = device.CreateBindGroup(&bgd);
             ++bgCreateCount_;
         }
         cachedSnesKey_ = snesKey;

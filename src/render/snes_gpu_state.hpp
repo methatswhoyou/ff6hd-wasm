@@ -16,6 +16,7 @@ public:
     const gfx_wgpu::Texture& oam() const { return oam_; }
     const gfx_wgpu::Texture& oamHi() const { return oamHi_; }
     const gfx_wgpu::Texture& composite() const { return composite_; }
+    const gfx_wgpu::Texture& uiOverlay() const { return uiOverlay_; }
 
 private:
     gfx_wgpu::Texture snesMemory_;
@@ -23,6 +24,7 @@ private:
     gfx_wgpu::Texture oam_;
     gfx_wgpu::Texture oamHi_;
     gfx_wgpu::Texture composite_;
+    gfx_wgpu::Texture uiOverlay_;
 };
 
 }  // namespace render

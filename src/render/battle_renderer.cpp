@@ -365,6 +365,7 @@ struct VsOut {
 @group(0) @binding(3) var uSamp: sampler;
 @group(0) @binding(4) var uSnesMemory: texture_2d<u32>;
 @group(0) @binding(5) var uCgram: texture_2d<u32>;
+@group(0) @binding(6) var uUiOverlay: texture_2d<f32>;
 
 @vertex
 fn vs_main(@builtin(vertex_index) vid: u32) -> VsOut {
@@ -456,6 +457,12 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
             } else {
                 col = col * 0.25;
             }
+        }
+        let uiPx = clamp(vec2<i32>(i32(uv.x * 256.0), i32(uv.y * 224.0)),
+                         vec2<i32>(0, 0), vec2<i32>(255, 223));
+        let uiCol = textureLoad(uUiOverlay, uiPx, 0);
+        if (uiCol.a > 0.01) {
+            col = mix(col, uiCol.rgb, uiCol.a);
         }
     }
     return vec4<f32>(col, 1.0);
@@ -1210,13 +1217,14 @@ bool BattleRenderer::init(const wgpu::Device& device,
 
     // 16. Post + crisp BG3 UI overlay pipeline
     {
-        std::array<wgpu::BindGroupLayoutEntry, 6> e{};
+        std::array<wgpu::BindGroupLayoutEntry, 7> e{};
         setBufEntry(e[0], 0, wgpu::ShaderStage::Fragment, wgpu::BufferBindingType::Uniform);
         setTexEntry(e[1], 1, wgpu::ShaderStage::Fragment, wgpu::TextureSampleType::Float);
         setTexEntry(e[2], 2, wgpu::ShaderStage::Fragment, wgpu::TextureSampleType::Depth);
         setSampEntry(e[3], 3, wgpu::ShaderStage::Fragment, wgpu::SamplerBindingType::Filtering);
         setTexEntry(e[4], 4, wgpu::ShaderStage::Fragment, wgpu::TextureSampleType::Uint);
         setTexEntry(e[5], 5, wgpu::ShaderStage::Fragment, wgpu::TextureSampleType::Uint);
+        setTexEntry(e[6], 6, wgpu::ShaderStage::Fragment, wgpu::TextureSampleType::Float);
         wgpu::BindGroupLayoutDescriptor bgld{}; bgld.entryCount = e.size(); bgld.entries = e.data();
         postBgl_ = device.CreateBindGroupLayout(&bgld);
 
@@ -1455,13 +1463,14 @@ void BattleRenderer::render(const wgpu::Device& device,
             ++bgCreateCount_;
         }
         {
-            std::array<wgpu::BindGroupEntry, 6> be{};
+            std::array<wgpu::BindGroupEntry, 7> be{};
             be[0].binding = 0; be[0].buffer = postUbo_.handle(); be[0].size = 48u;
             be[1].binding = 1; be[1].textureView = hdrColor_.defaultView();
             be[2].binding = 2; be[2].textureView = sceneDepth_.defaultView();
             be[3].binding = 3; be[3].sampler = linearClampSampler_;
             be[4].binding = 4; be[4].textureView = snesGpu.snesMemory().defaultView();
             be[5].binding = 5; be[5].textureView = snesGpu.cgram().defaultView();
+            be[6].binding = 6; be[6].textureView = snesGpu.uiOverlay().defaultView();
             wgpu::BindGroupDescriptor bgd{}; bgd.layout = postBgl_; bgd.entryCount = be.size(); bgd.entries = be.data();
             postBg_ = device.CreateBindGroup(&bgd);
             ++bgCreateCount_;

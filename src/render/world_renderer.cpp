@@ -145,6 +145,7 @@ struct VsOut {
 @group(0) @binding(1) var uHdr: texture_2d<f32>;
 @group(0) @binding(2) var uDepth: texture_depth_2d;
 @group(0) @binding(3) var uSamp: sampler;
+@group(0) @binding(4) var uUiOverlay: texture_2d<f32>;
 
 @vertex
 fn vs_main(@builtin(vertex_index) vid: u32) -> VsOut {
@@ -199,6 +200,12 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     col = pow(col, vec3<f32>(1.0 / 2.2));
     let vd = length((uv - vec2<f32>(0.5)) * vec2<f32>(1.2, 1.0));
     col *= clamp(1.0 - vd * vd * 0.24, 0.72, 1.0);
+    let uiPx = clamp(vec2<i32>(i32(uv.x * 256.0), i32(uv.y * 224.0)),
+                     vec2<i32>(0, 0), vec2<i32>(255, 223));
+    let uiCol = textureLoad(uUiOverlay, uiPx, 0);
+    if (uiCol.a > 0.01) {
+        col = mix(col, uiCol.rgb, uiCol.a);
+    }
     return vec4<f32>(col, 1.0);
 }
 )";
@@ -970,13 +977,14 @@ bool WorldRenderer::init(const wgpu::Device& device,
         spritePipe_ = device.CreateRenderPipeline(&rpd);
     }
 
-    // 14. Post-process BGL & pipeline
+    // 14. Post-process BGL & pipeline (with uUiOverlay)
     {
-        std::array<wgpu::BindGroupLayoutEntry, 4> e{};
+        std::array<wgpu::BindGroupLayoutEntry, 5> e{};
         setBufEntry(e[0], 0, wgpu::ShaderStage::Fragment, wgpu::BufferBindingType::Uniform);
         setTexEntry(e[1], 1, wgpu::ShaderStage::Fragment, wgpu::TextureSampleType::Float);
         setTexEntry(e[2], 2, wgpu::ShaderStage::Fragment, wgpu::TextureSampleType::Depth);
         setSampEntry(e[3], 3, wgpu::ShaderStage::Fragment, wgpu::SamplerBindingType::Filtering);
+        setTexEntry(e[4], 4, wgpu::ShaderStage::Fragment, wgpu::TextureSampleType::Float);
 
         wgpu::BindGroupLayoutDescriptor bgld{};
         bgld.entryCount = e.size();
@@ -991,22 +999,12 @@ bool WorldRenderer::init(const wgpu::Device& device,
     wgpu::RenderPipeline p = getOrCreatePostPipeline(device, targetFormat);
     (void)p;
 
-    // Pre-create static bind groups (blob1, post).
+    // Pre-create static bind group (blob1). postBg_ is built lazily with uUiOverlay.
     {
         wgpu::BindGroupEntry be1{};
         be1.binding = 0; be1.buffer = blobFragUbo_.handle(); be1.size = 16u;
         wgpu::BindGroupDescriptor bd1{}; bd1.layout = blobBgl1_; bd1.entryCount = 1; bd1.entries = &be1;
         blobBg1_ = device.CreateBindGroup(&bd1);
-        ++bgCreateCount_;
-    }
-    {
-        std::array<wgpu::BindGroupEntry, 4> be{};
-        be[0].binding = 0; be[0].buffer = postUbo_.handle(); be[0].size = 32u;
-        be[1].binding = 1; be[1].textureView = hdrColor_.defaultView();
-        be[2].binding = 2; be[2].textureView = sceneDepth_.defaultView();
-        be[3].binding = 3; be[3].sampler = linearClampSampler_;
-        wgpu::BindGroupDescriptor bgd{}; bgd.layout = postBgl_; bgd.entryCount = be.size(); bgd.entries = be.data();
-        postBg_ = device.CreateBindGroup(&bgd);
         ++bgCreateCount_;
     }
 
@@ -1312,7 +1310,7 @@ void WorldRenderer::render(const wgpu::Device& device,
         rpd.depthStencilAttachment = &da;
 
         const WGPUTexture snesKey = snesGpu.snesMemory().handle().Get();
-        if (!skyBg_ || !terrainFragBg_ || !blobBg0_ || !spriteBg_ || cachedSnesKey_ != snesKey) {
+        if (!skyBg_ || !terrainFragBg_ || !blobBg0_ || !spriteBg_ || !postBg_ || cachedSnesKey_ != snesKey) {
             {
                 std::array<wgpu::BindGroupEntry, 11> be{};
                 be[0].binding = 0; be[0].textureView = snesGpu.snesMemory().defaultView();
@@ -1376,6 +1374,17 @@ void WorldRenderer::render(const wgpu::Device& device,
                 be[4].binding = 4; be[4].sampler = heightRepeatSampler_;
                 wgpu::BindGroupDescriptor bgd{}; bgd.layout = spriteBgl_; bgd.entryCount = be.size(); bgd.entries = be.data();
                 spriteBg_ = device.CreateBindGroup(&bgd);
+                ++bgCreateCount_;
+            }
+            {
+                std::array<wgpu::BindGroupEntry, 5> be{};
+                be[0].binding = 0; be[0].buffer = postUbo_.handle(); be[0].size = 32u;
+                be[1].binding = 1; be[1].textureView = hdrColor_.defaultView();
+                be[2].binding = 2; be[2].textureView = sceneDepth_.defaultView();
+                be[3].binding = 3; be[3].sampler = linearClampSampler_;
+                be[4].binding = 4; be[4].textureView = snesGpu.uiOverlay().defaultView();
+                wgpu::BindGroupDescriptor bgd{}; bgd.layout = postBgl_; bgd.entryCount = be.size(); bgd.entries = be.data();
+                postBg_ = device.CreateBindGroup(&bgd);
                 ++bgCreateCount_;
             }
             cachedSnesKey_ = snesKey;
